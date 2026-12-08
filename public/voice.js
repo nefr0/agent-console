@@ -5,7 +5,7 @@ import { splitSentences, tldr } from "./voice-text.js";
 // ---------- recording ----------
 const MAX_SECONDS = 55;
 const MIN_MS = 350;
-const state = { stt: "missing", autoRead: false };
+const state = { stt: "missing", tts: "missing", autoRead: false, apiFetch: null };
 
 function recorderMime() {
   const wanted = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
@@ -261,22 +261,146 @@ function utterance(sentence) {
   return spoken;
 }
 
-export function speak(text) {
+function speakBrowserSentences(sentences) {
   const synth = speech();
   if (!synth) return;
   synth.cancel();
-  for (const sentence of splitSentences(tldr(text))) synth.speak(utterance(sentence));
+  for (const sentence of sentences) synth.speak(utterance(sentence));
+}
+
+function speakBrowser(text) {
+  speakBrowserSentences(splitSentences(tldr(text)));
+}
+
+// ---------- server-synthesized voice ----------
+const MAX_CHUNK = 400;
+const SILENT_WAV =
+  "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+const player = { audio: null, generation: 0, abort: null, active: false, release: null };
+
+function chunkSentence(sentence) {
+  const chunks = [];
+  let rest = sentence.trim();
+  while (rest.length > MAX_CHUNK) {
+    const cut = rest.lastIndexOf(" ", MAX_CHUNK);
+    const end = cut > 0 ? cut : MAX_CHUNK;
+    chunks.push(rest.slice(0, end).trim());
+    rest = rest.slice(end).trim();
+  }
+  if (rest) chunks.push(rest);
+  return chunks;
+}
+
+function playerAudio() {
+  player.audio ||= new Audio();
+  return player.audio;
+}
+
+function unlockAudio() {
+  const audio = playerAudio();
+  audio.src = SILENT_WAV;
+  audio.play().catch(() => {});
+}
+
+async function fetchClip(chunk, signal) {
+  const response = await state.apiFetch("/api/voice/speak", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: chunk }),
+    signal,
+  });
+  if (!response.ok) throw new Error(`speak ${response.status}`);
+  return URL.createObjectURL(await response.blob());
+}
+
+// Resolves true when the clip ended, false when stopped or failed to play.
+function playClip(url) {
+  const audio = playerAudio();
+  return new Promise((resolve) => {
+    const done = (ok) => {
+      audio.onended = audio.onerror = null;
+      player.release = null;
+      resolve(ok);
+    };
+    player.release = () => done(false);
+    audio.onended = () => done(true);
+    audio.onerror = () => done(false);
+    audio.src = url;
+    audio.play().catch(() => done(false));
+  });
+}
+
+function discardClip(pending) {
+  pending?.then((url) => URL.revokeObjectURL(url)).catch(() => {});
+}
+
+async function speakRemote(chunks, generation, signal) {
+  let pending = fetchClip(chunks[0], signal);
+  for (let index = 0; index < chunks.length; index++) {
+    let url;
+    try {
+      url = await pending;
+    } catch {
+      return generation === player.generation ? chunks.slice(index) : null;
+    }
+    if (generation !== player.generation) return void URL.revokeObjectURL(url);
+    pending = index + 1 < chunks.length ? fetchClip(chunks[index + 1], signal) : null;
+    const played = await playClip(url);
+    URL.revokeObjectURL(url);
+    if (generation !== player.generation) return void discardClip(pending);
+    if (!played) {
+      discardClip(pending);
+      return chunks.slice(index);
+    }
+  }
+  return null;
+}
+
+export function stopSpeaking() {
+  player.generation++;
+  player.abort?.abort();
+  player.abort = null;
+  player.active = false;
+  player.audio?.pause();
+  player.release?.();
+  speech()?.cancel();
+}
+
+export function isSpeaking() {
+  return player.active || Boolean(speech()?.speaking);
+}
+
+async function speakServer(sentences) {
+  stopSpeaking();
+  const generation = player.generation;
+  const controller = new AbortController();
+  player.abort = controller;
+  player.active = true;
+  const chunks = sentences.flatMap(chunkSentence);
+  const leftover = chunks.length ? await speakRemote(chunks, generation, controller.signal) : null;
+  if (generation !== player.generation) return;
+  player.active = false;
+  if (leftover) speakBrowserSentences(leftover);
+}
+
+export function speak(text) {
+  if (state.tts === "missing") return speakBrowser(text);
+  void speakServer(splitSentences(tldr(text)));
 }
 
 export function speakButton(getText) {
-  if (!speech()) return null;
+  if (!speech() && state.tts === "missing") return null;
   const button = document.createElement("button");
   button.type = "button";
   button.className = "btn icon sm ghost";
   button.title = "Read summary aloud";
   button.setAttribute("aria-label", "Read summary aloud");
   button.append(icon("speaker"));
-  button.onclick = () => (speech().speaking ? speech().cancel() : speak(getText()));
+  button.onclick = () => {
+    if (isSpeaking()) return stopSpeaking();
+    unlockAudio();
+    speak(getText());
+  };
   return button;
 }
 
@@ -288,25 +412,32 @@ export function autoRead(text) {
 function setupAutoReadToggle() {
   const box = document.getElementById("voice-autoread");
   if (!box) return;
-  if (!speech()) return void box.closest("label, .fld")?.setAttribute("hidden", "");
+  if (!speech() && state.tts === "missing") {
+    return void box.closest("label, .fld")?.setAttribute("hidden", "");
+  }
   state.autoRead = localStorage.getItem("ac_autoread") === "1";
   box.checked = state.autoRead;
   box.addEventListener("change", () => {
     state.autoRead = box.checked;
     localStorage.setItem("ac_autoread", box.checked ? "1" : "0");
-    // A click is the user gesture browsers need before they allow speech later; speak a silent unlock.
-    if (box.checked) speech().speak(new SpeechSynthesisUtterance(" "));
+    // A click is the user gesture browsers need before they allow playback later; play a silent unlock.
+    if (!box.checked) return;
+    unlockAudio();
+    speech()?.speak(new SpeechSynthesisUtterance(" "));
   });
 }
 
 export async function setupVoice({ apiFetch, input, send }) {
-  setupAutoReadToggle();
+  state.apiFetch = apiFetch;
   try {
-    const response = await apiFetch("/api/voice/status");
-    state.stt = (await response.json()).stt || "missing";
+    const status = await (await apiFetch("/api/voice/status")).json();
+    state.stt = status.stt || "missing";
+    state.tts = status.tts || "missing";
   } catch {
     state.stt = "missing";
+    state.tts = "missing";
   }
+  setupAutoReadToggle();
   if (!navigator.mediaDevices?.getUserMedia || !globalThis.MediaRecorder) state.stt = "missing";
   if (state.stt === "missing") return state.stt;
   setupComposerMic({ apiFetch, input, send });
