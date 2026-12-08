@@ -14,7 +14,7 @@ export const TTS_TIMEOUT_MS = 60_000;
 export const TTS_ONNX_FILE = "en_US-joe-medium.onnx";
 const MODEL_FILES = [TTS_ONNX_FILE, "tokens.txt"];
 const DEFAULT_SID = 0; // joe-medium is single-speaker
-const DEFAULT_SPEED = 0.85;
+const DEFAULT_SPEED = 0.7;
 
 export class SpeechBusyError extends Error {
   constructor() {
