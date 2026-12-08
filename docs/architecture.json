@@ -422,12 +422,15 @@
       "icon": "mic",
       "status": "added",
       "items": [
-        {"id":"vc-mic","label":"Composer mic","tech":"public/voice.js","desc":"Hold-to-talk (Alt+Space on desktop), MediaRecorder webm or mp4; transcript lands at the caret, never auto-sent; question cards match option labels","icon":"mic","status":"added"},
-        {"id":"vc-route","label":"Transcribe route","tech":"server/index.ts","desc":"POST /api/voice/transcribe: same-origin, audio/* only (415), 2 MB cap (413); GET /api/voice/status","icon":"route","status":"added"},
+        {"id":"vc-mic","label":"Composer mic","tech":"public/voice.js","desc":"Hold-to-talk (Alt+Space on desktop), MediaRecorder webm or mp4; transcript lands at the caret, never auto-sent; read aloud plays server WAV via a playback queue; question cards match option labels","icon":"mic","status":"modified"},
+        {"id":"vc-route","label":"Transcribe route","tech":"server/index.ts","desc":"POST /api/voice/transcribe: same-origin, audio/* only (415), 2 MB cap (413); POST /api/voice/speak returns WAV; GET /api/voice/status returns {stt, tts}","icon":"route","status":"modified"},
         {"id":"vc-worker","label":"Voice worker","tech":"server/voice.ts","desc":"Queue of one with 30 s timeout, lazy model load, unload after 10 min idle, worker thread with 2 threads","icon":"cpu","status":"added"},
         {"id":"vc-ffmpeg","label":"ffmpeg decode","tech":"ffmpeg","desc":"stdin to stdout, 16 kHz mono float, no temp files; audio is never stored or logged","icon":"audio-lines","status":"added"},
         {"id":"vc-model","label":"sherpa-onnx + Parakeet","tech":"sherpa-onnx-node","desc":"Parakeet TDT 0.6b v2 int8 English, fetched by scripts/voice-models.sh; doctor reports presence","icon":"brain","status":"added"},
-        {"id":"vc-sw","label":"Push answer actions","tech":"public/sw.js","desc":"Push shows up to two option buttons with a one-time nonce; a tap posts the answer","icon":"bell-ring","status":"added"}
+        {"id":"vc-sw","label":"Push answer actions","tech":"public/sw.js","desc":"Push shows up to two option buttons with a one-time nonce; a tap posts the answer","icon":"bell-ring","status":"added"},
+ {"id":"tts-worker","label":"Speech worker","tech":"server/voice-tts.ts, voice-tts-worker.ts","desc":"Worker thread, 2 threads, lazy Piper load, one job at a time; sentence-split text to WAV; speed default 0.7","icon":"cpu","status":"added"},
+ {"id":"tts-model","label":"Piper model cache","tech":"sherpa-onnx-node 1.13.8, en_US-joe-medium","desc":"CC0 male voice fetched by scripts/voice-tts-models.sh; pinned because 2.0.0 ignores dataDir; doctor check voice-output","icon":"database","status":"added"},
+ {"id":"tts-fallback","label":"Browser fallback","tech":"public/voice.js","desc":"speechSynthesis used when the server voice is missing or a speak request fails","icon":"volume-2","status":"added"}
       ]
     },
     {
@@ -860,6 +863,10 @@
     {"from":"vc-ffmpeg","to":"vc-worker","label":"float samples","status":"added"},
     {"from":"vc-worker","to":"vc-model","label":"recognize","status":"added"},
     {"from":"vc-sw","to":"perm-questions","label":"answer with nonce","status":"added"},
+ {"from":"vc-mic","to":"vc-route","label":"speak text","status":"added"},
+ {"from":"vc-route","to":"tts-worker","label":"synthesize","status":"added"},
+ {"from":"tts-worker","to":"tts-model","label":"load and generate","status":"added"},
+ {"from":"vc-mic","to":"tts-fallback","label":"on failure","status":"added"},
     {
       "from": "eval-harbor",
       "to": "eval-runner",
