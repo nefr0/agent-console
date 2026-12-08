@@ -146,6 +146,7 @@ import {
 } from "./usage.ts";
 import { mountVault } from "./vault.ts";
 import { Voice } from "./voice.ts";
+import { MAX_TTS_CHARS, Speech, SpeechBusyError } from "./voice-tts.ts";
 import {
   createDispatcher,
   defaultDirs,
@@ -1153,11 +1154,39 @@ app.delete(
 );
 // ---- voice input: audio is decoded in memory and never stored or logged
 const voice = new Voice();
+const speech = new Speech();
 const audioOnly: express.RequestHandler = (req, res, next) =>
   /^audio\//i.test(req.headers["content-type"] || "")
     ? next()
     : void res.status(415).json({ error: "Send audio/* data." });
-app.get("/api/voice/status", (_req, res) => res.json({ stt: voice.status() }));
+app.get("/api/voice/status", (_req, res) =>
+  res.json({ stt: voice.status(), tts: speech.status() }),
+);
+async function handleSpeak(req: express.Request, res: express.Response) {
+  const text = req.body?.text;
+  if (typeof text !== "string" || !text.trim())
+    return void res.status(400).json({ error: "Send text to speak." });
+  if (text.trim().length > MAX_TTS_CHARS)
+    return void res.status(413).json({ error: `Text over ${MAX_TTS_CHARS} characters.` });
+  if (speech.status() === "missing")
+    return void res.status(503).json({ error: "Voice output is not installed." });
+  const abort = new AbortController();
+  res.on("close", () => {
+    if (!res.writableEnded) abort.abort();
+  });
+  try {
+    const { wav } = await speech.synthesize(text.trim(), abort.signal);
+    if (abort.signal.aborted || res.writableEnded) return;
+    res.set({ "Content-Type": "audio/wav", "Cache-Control": "private, max-age=3600" });
+    res.end(wav);
+  } catch (error) {
+    if (abort.signal.aborted) return;
+    if (error instanceof SpeechBusyError)
+      return void res.status(503).json({ error: "Voice output is busy." });
+    res.status(500).json({ error: "Could not synthesize speech." });
+  }
+}
+app.post("/api/voice/speak", sameOrigin, express.json({ limit: "8kb" }), handleSpeak);
 app.post(
   "/api/voice/transcribe",
   sameOrigin,
@@ -2595,6 +2624,7 @@ async function shutdown(sig: string) {
   console.log(`[${new Date().toISOString()}] stopping on ${sig}; newest processes:\n${newest}`);
   schedules.shutdown();
   voice.close();
+  speech.close();
   threads.shutdown();
   headroom.release(ORPHAN_FILE); // the next server waits for it, or kills it 5 s after this file was written
   benchmarks.close();

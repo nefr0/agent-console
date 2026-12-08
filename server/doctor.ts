@@ -5,6 +5,7 @@ import { headroom } from "./headroom.ts";
 import { claudeAccountReady } from "./providers/claude-accounts.ts";
 import type { Threads } from "./threads.ts";
 import { voiceInstalled } from "./voice.ts";
+import { ttsInstalled } from "./voice-tts.ts";
 
 export interface DoctorCheck {
   id: string;
@@ -235,6 +236,19 @@ function voiceCheck(): DoctorCheck {
   };
 }
 
+// Voice output is optional like input: a missing model never marks the console unhealthy.
+function voiceOutputCheck(): DoctorCheck {
+  return {
+    id: "voice-output",
+    label: "Voice output",
+    status: "ok",
+    detail: ttsInstalled()
+      ? "Speech synthesis model is installed."
+      : "Off. Run scripts/voice-tts-models.sh to download the speech synthesis model.",
+    repairable: false,
+  };
+}
+
 const AGENT_TOOLS = ["console-tool", "brain", "waitfor", "secret"];
 
 // Agents find these helpers through PATH; a server launched outside a login shell may lack brain/bin and dotfiles/bin.
@@ -261,6 +275,7 @@ async function inspectDoctor(ctx: DoctorContext) {
     ...routingChecks(routing),
     agentToolsCheck(ctx),
     voiceCheck(),
+    voiceOutputCheck(),
     networkCheck(network),
   ];
   return {
