@@ -76,7 +76,7 @@ try {
   const before = listing(data);
   assert.equal((await fetch(`${origin}/api/voice/status`)).status, 401);
   const status = await fetch(`${origin}/api/voice/status`, { headers: { Cookie: cookie } });
-  assert.deepEqual(await status.json(), { stt: "missing" });
+  assert.deepEqual(await status.json(), { stt: "missing", tts: "missing" });
   assert.equal((await post("text/plain", Buffer.from("hi"))).status, 415);
   assert.equal((await post(undefined, Buffer.from("hi"))).status, 415);
   assert.equal((await post("audio/webm", Buffer.alloc(0))).status, 400);
