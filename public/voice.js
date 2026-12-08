@@ -240,12 +240,15 @@ const speech = () => globalThis.speechSynthesis;
 // Deep, slow, soothing delivery: low pitch, reduced rate, prefer a male English voice.
 const DEEP_PITCH = 0.6;
 const SLOW_RATE = 0.82;
-const MALE_VOICE = /\b(male|daniel|david|alex|fred|george|james|mark|guy|ryan|thomas|arthur|google uk english male)\b/i;
+const MALE_VOICE =
+  /\b(male|daniel|david|alex|fred|george|james|mark|guy|ryan|thomas|arthur|google uk english male)\b/i;
 const FEMALE_VOICE = /\b(female|samantha|zira|susan|karen|victoria|fiona|moira|tessa|hazel)\b/i;
 
 export function pickDeepVoice(voices) {
   const english = voices.filter((voice) => /^en/i.test(voice.lang));
-  const male = english.filter((voice) => MALE_VOICE.test(voice.name) && !FEMALE_VOICE.test(voice.name));
+  const male = english.filter(
+    (voice) => MALE_VOICE.test(voice.name) && !FEMALE_VOICE.test(voice.name),
+  );
   return male.find((voice) => voice.localService) || male[0] || null;
 }
 
