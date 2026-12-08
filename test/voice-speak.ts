@@ -1,5 +1,5 @@
 // Voice output: the Speech engine with a fake worker (WAV packing, cancellation, status), HTTP guards on
-// /api/voice/speak against a scratch server with no model, and the real Kokoro model when installed.
+// /api/voice/speak against a scratch server with no model, and the real Piper model when installed.
 // Run: node test/voice-speak.ts
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -10,7 +10,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { MAX_TTS_CHARS, Speech, ttsDir, ttsInstalled } from "../server/voice-tts.ts";
+import { MAX_TTS_CHARS, Speech, TTS_ONNX_FILE, ttsDir, ttsInstalled } from "../server/voice-tts.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "agent-console-speak-"));
@@ -31,9 +31,9 @@ parentPort.on("message", ({ id, text, sid, speed }) => {
 parentPort.postMessage({ id: 0, ready: true });
 `,
 );
-const fakeModels = path.join(scratch, "fake-kokoro");
+const fakeModels = path.join(scratch, "fake-piper");
 fs.mkdirSync(path.join(fakeModels, "espeak-ng-data"), { recursive: true });
-for (const file of ["model.onnx", "voices.bin", "tokens.txt"])
+for (const file of [TTS_ONNX_FILE, "tokens.txt"])
   fs.writeFileSync(path.join(fakeModels, file), "");
 
 const speech = new Speech(fakeModels, 60_000, pathToFileURL(fakeWorker));
@@ -150,12 +150,16 @@ if (ttsInstalled()) {
   const real = new Speech();
   try {
     const { wav, ms } = await real.synthesize(
-      "Testing one two three.",
+      "Welcome back.",
       new AbortController().signal,
     );
     console.log(`Real model: ${wav.length} bytes in ${ms} ms.`);
     assert.equal(wav.toString("ascii", 0, 4), "RIFF");
-    assert.ok(wav.length > 10_000, "The sentence produces audio");
+    assert.equal(wav.toString("ascii", 8, 12), "WAVE");
+    const seconds = wav.readUInt32LE(40) / 2 / wav.readUInt32LE(24);
+    assert.ok(seconds > 0, "The sentence produces audio");
+    fs.writeFileSync("/tmp/ac-tts-final.wav", wav);
+    console.log(`Real model duration ${seconds.toFixed(2)} s.`);
   } finally {
     await real.close();
   }

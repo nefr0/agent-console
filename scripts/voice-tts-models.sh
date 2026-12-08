@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Download the Kokoro v0.19 English int8 TTS model used by read aloud.
+# Download the Piper en_US-joe-medium (VITS, CC0) TTS model used by read aloud.
 # Usage: scripts/voice-tts-models.sh   (AGENT_CONSOLE_VOICE_MODELS overrides ~/.cache/agent-console/models)
 set -euo pipefail
-name="kokoro-int8-en-v0_19"
+name="vits-piper-en_US-joe-medium"
 root="${AGENT_CONSOLE_VOICE_MODELS:-$HOME/.cache/agent-console/models}"
 url="https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$name.tar.bz2"
-if [ -f "$root/$name/model.onnx" ] && [ -f "$root/$name/voices.bin" ] && [ -f "$root/$name/tokens.txt" ] && [ -d "$root/$name/espeak-ng-data" ]; then
+if [ -f "$root/$name/en_US-joe-medium.onnx" ] && [ -f "$root/$name/tokens.txt" ] && [ -d "$root/$name/espeak-ng-data" ]; then
   echo "Model already present in $root/$name"
   exit 0
 fi

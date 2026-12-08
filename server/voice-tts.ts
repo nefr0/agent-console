@@ -1,4 +1,4 @@
-// Local text-to-speech: a worker thread runs sherpa-onnx (Kokoro) and the samples are packed into a WAV
+// Local text-to-speech: a worker thread runs sherpa-onnx (Piper VITS) and the samples are packed into a WAV
 // in memory. Text and audio are never written to disk or logged.
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -8,11 +8,12 @@ import PQueue from "p-queue";
 import { IDLE_UNLOAD_MS, modelDir as voiceModelDir } from "./voice.ts";
 
 export type SpeechStatus = "ready" | "cold" | "missing";
-export const TTS_MODEL_NAME = "kokoro-int8-en-v0_19";
+export const TTS_MODEL_NAME = "vits-piper-en_US-joe-medium";
 export const MAX_TTS_CHARS = 400;
-export const TTS_TIMEOUT_MS = 20_000;
-const MODEL_FILES = ["model.onnx", "voices.bin", "tokens.txt"];
-const DEFAULT_SID = 9; // bm_george
+export const TTS_TIMEOUT_MS = 60_000;
+export const TTS_ONNX_FILE = "en_US-joe-medium.onnx";
+const MODEL_FILES = [TTS_ONNX_FILE, "tokens.txt"];
+const DEFAULT_SID = 0; // joe-medium is single-speaker
 const DEFAULT_SPEED = 0.85;
 
 export class SpeechBusyError extends Error {

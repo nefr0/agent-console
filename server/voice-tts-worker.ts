@@ -1,4 +1,4 @@
-// Text-to-speech worker: owns the sherpa-onnx Kokoro engine so synthesis never blocks the server event loop.
+// Text-to-speech worker: owns the sherpa-onnx Piper VITS engine so synthesis never blocks the server event loop.
 import { createRequire } from "node:module";
 import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
@@ -12,11 +12,11 @@ let engine: any;
 function load() {
   engine ??= new sherpa.OfflineTts({
     model: {
-      kokoro: {
-        model: path.join(dir, "model.onnx"),
-        voices: path.join(dir, "voices.bin"),
+      vits: {
+        model: path.join(dir, "en_US-joe-medium.onnx"),
         tokens: path.join(dir, "tokens.txt"),
         dataDir: path.join(dir, "espeak-ng-data"),
+        lengthScale: 1, // per-request speed is applied in generate()
       },
       numThreads: 2,
       provider: "cpu",
@@ -29,7 +29,7 @@ function load() {
 parentPort!.on("message", ({ id: jobId, text, sid, speed }: Job) => {
   try {
     const audio = load().generate({ text, sid, speed });
-    const samples: Float32Array = audio.samples;
+    const samples = new Float32Array(audio.samples); // copy: the native buffer cannot be transferred
     parentPort!.postMessage({ id: jobId, samples, sampleRate: audio.sampleRate }, [samples.buffer]);
   } catch (error: any) {
     parentPort!.postMessage({ id: jobId, error: String(error?.message || error).slice(0, 200) });
