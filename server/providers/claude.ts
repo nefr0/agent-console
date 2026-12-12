@@ -516,12 +516,12 @@ export const claude: Provider = {
   defaultMode: "bypassPermissions",
   advisors: ["off", "opus", "fable"],
   steer: true,
-  models: () => ["sonnet", "opus", "haiku"],
+  models: () => ["sonnet", "opus", "haiku", "fable"],
   defaultModel: () => "opus",
   defaultEffort: "medium",
   modelDetails: () =>
     Object.fromEntries(
-      ["sonnet", "opus", "haiku"].map((id) => [
+      ["sonnet", "opus", "haiku", "fable"].map((id) => [
         id,
         {
           label: id[0].toUpperCase() + id.slice(1),
