@@ -43,7 +43,8 @@ const RELEASE_SCRIPT =
 const HANDOFF_MARKER = path.join(RUN, "handoff");
 const STANDBY_WAIT_MS = 5000;
 const GO_WAIT_MS = 8000; // the old server gets 3 s before SIGKILL
-const HELLO_WAIT_MS = 20_000; // hello is slow under load; the full wait is only spent on a genuine failure
+// The deadline includes initialization, the queued WebSocket upgrade, and the full hello response.
+const HELLO_WAIT_MS = 60_000;
 const IDLE_MS = Number(process.env.AGENT_CONSOLE_IDLE_MS) || 1500; // a queued message may start the next turn right after one ends (env: tests)
 const MAX_ATTEMPTS = 3;
 const AUTH = { origin: `http://127.0.0.1:${PORT}`, cookie: bothCookies() };
@@ -369,7 +370,7 @@ function killOldSupervisor(standbyPid) {
 
 // Reconnects only while the server is not up yet (connect error, close, unexpected response). An open socket waits for hello
 // until the deadline: hello is slow when the host is loaded, and cutting the wait short rolled a healthy server back.
-async function probeHello(wantBuild, timeoutMs) {
+async function probeHello(wantBuild, timeoutMs = HELLO_WAIT_MS) {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
     const attempt = await helloBuild(end - Date.now());
@@ -427,7 +428,7 @@ async function handoffTo(wantBuild, watcher) {
   if (!(await pollUntil(() => !fs.existsSync(HANDOFF_MARKER), GO_WAIT_MS, 10)))
     return { ok: false, retry: false, why: `no go after ${GO_WAIT_MS}ms` };
   log(`go sent ${lap()} after the standby supervisor started`);
-  const probe = await probeHello(wantBuild, HELLO_WAIT_MS);
+  const probe = await probeHello(wantBuild);
   log(
     `new server ${probe.ok ? "answered hello" : `did not answer hello (last build ${probe.build})`} ${lap()} after start`,
   );
@@ -443,7 +444,7 @@ async function hardRestart(wantBuild) {
   execFileSync(bin, ["stop"], { stdio: "inherit" });
   await pollUntil(() => !isServer(readText(PID_FILE)), 10_000, 100);
   execFileSync(bin, ["start"], { stdio: "inherit" });
-  return probeHello(wantBuild, HELLO_WAIT_MS);
+  return probeHello(wantBuild);
 }
 
 async function recover(undo, why) {
@@ -465,7 +466,7 @@ async function coldStart(target, wantBuild) {
   log("No server is running; pointing current at the release and starting it.");
   flip(target);
   execFileSync(path.join(CURRENT, "bin", "agent-console"), ["start"], { stdio: "inherit" });
-  const probe = await probeHello(wantBuild, HELLO_WAIT_MS);
+  const probe = await probeHello(wantBuild);
   give(
     probe.ok ? `Started and answering (build ${probe.build}).` : "Start failed.",
     probe.ok ? 0 : 1,
@@ -514,7 +515,7 @@ async function main() {
   return attemptLoop(target, wantBuild, watcher, original);
 }
 
-export { probeHello };
+export { HELLO_WAIT_MS, probeHello };
 
 if (process.argv[1] === fileURLToPath(import.meta.url))
   main().catch((failure) => give(`Deploy failed: ${failure?.stack ?? failure}`, 1));
