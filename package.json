@@ -87,7 +87,7 @@
     "croner": "^10.0.1",
     "cytoscape": "~3.34.4",
     "defuddle": "^0.19.5",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "esbuild": "^0.28.2",
     "express": "^5.3.0",
     "highlight.js": "^11.12.0",
