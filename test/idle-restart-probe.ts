@@ -2,6 +2,7 @@
 // and a server that is not up yet is retried.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +22,7 @@ Object.assign(process.env, {
   AGENT_CONSOLE_DATA: scratch,
   AGENT_CONSOLE_PASSWORD: "probe-test",
 });
-const { probeHello } = await import("../scripts/idle-restart.mjs");
+const { HELLO_WAIT_MS, probeHello } = await import("../scripts/idle-restart.mjs");
 
 const logWrite = console.log;
 console.log = () => {};
@@ -31,7 +32,11 @@ function fakeServer(build: string, helloAfterMs: number | null): Promise<WebSock
     const server = new WebSocketServer({ host: "127.0.0.1", port }, () => resolve(server));
     server.on("connection", (socket) => {
       if (helloAfterMs === null) return;
-      setTimeout(() => socket.send(JSON.stringify({ t: "hello", build })), helloAfterMs);
+      const timer = setTimeout(
+        () => socket.send(JSON.stringify({ t: "hello", build })),
+        helloAfterMs,
+      );
+      socket.once("close", () => clearTimeout(timer));
     });
   });
 }
@@ -40,7 +45,42 @@ const stop = (server: WebSocketServer) => {
   return new Promise((resolve) => server.close(resolve));
 };
 
+async function fakeQueuedUpgrade() {
+  const server = http.createServer();
+  const webSockets = new WebSocketServer({ noServer: true });
+  const sockets = new Set<net.Socket>();
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  server.on("upgrade", (request, socket, head) => {
+    const timer = setTimeout(() => {
+      webSockets.handleUpgrade(request, socket, head, (client) => {
+        client.send(JSON.stringify({ t: "hello", build: "want" }));
+      });
+    }, 150);
+    socket.once("close", () => clearTimeout(timer));
+  });
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  return async () => {
+    for (const client of webSockets.clients) client.terminate();
+    for (const socket of sockets) socket.destroy();
+    await Promise.all([
+      new Promise<void>((resolve) => webSockets.close(() => resolve())),
+      new Promise<void>((resolve) => server.close(() => resolve())),
+    ]);
+  };
+}
+
 try {
+  assert.equal(HELLO_WAIT_MS, 60_000);
+  const stopQueuedUpgrade = await fakeQueuedUpgrade();
+  try {
+    assert.deepEqual(await probeHello("want", 600), { ok: true, build: "want" });
+  } finally {
+    await stopQueuedUpgrade();
+  }
+
   // Slower than the old fixed 1500 ms attempt, and the server comes up 300 ms after the probe starts.
   const late = delay(300).then(() => fakeServer("want", 2000));
   const slow = await probeHello("want", 8000);
