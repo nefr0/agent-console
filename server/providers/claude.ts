@@ -361,6 +361,14 @@ export function claudeRoutingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return routed;
 }
 
+export function claudeAdvisorEnv(env: NodeJS.ProcessEnv, advisor?: string): NodeJS.ProcessEnv {
+  const advised = { ...env };
+  // Keep cached account rollout readable with telemetry disabled.
+  if (advisor === "fable" && advised.CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF === undefined)
+    advised.CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF = "1";
+  return advised;
+}
+
 interface ClaudeRun {
   proc: ReturnType<typeof spawnLines> | undefined;
   requests: number;
@@ -405,7 +413,7 @@ export function claudeStartArgs(thread: ThreadSpec): string[] {
 }
 
 function claudeStartEnv(thread: ThreadSpec, account: ReturnType<typeof requireClaudeAccount>) {
-  const env = claudeRoutingEnv(process.env);
+  const env = claudeAdvisorEnv(claudeRoutingEnv(process.env), thread.advisor);
   env.AGENT_CONSOLE_THREAD = thread.id;
   env.ENABLE_TOOL_SEARCH = "false"; // deferred tool loading changes the tools array mid-thread and busts the prompt cache
   const toolEnv = toolEnvFile();

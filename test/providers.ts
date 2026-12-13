@@ -6,6 +6,7 @@ import path from "node:path";
 import { replayPreamble, threadToMarkdown, turnsOf } from "../server/export.ts";
 import {
   claudeAdvisorArgs,
+  claudeAdvisorEnv,
   claudeConsoleSettingsArgs,
   claudeRoutingEnv,
   leanMcpArgs,
@@ -65,6 +66,39 @@ check(
   "proxy: explicit external provider endpoint preserved",
   claudeRoutingEnv({ ANTHROPIC_BASE_URL: "https://provider.example" }).ANTHROPIC_BASE_URL ===
     "https://provider.example",
+);
+
+const privateClaudeEnv = {
+  DISABLE_TELEMETRY: "1",
+  DISABLE_ERROR_REPORTING: "1",
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+};
+const fableEnv = claudeAdvisorEnv(privateClaudeEnv, "fable");
+check(
+  "advisor: explicit Fable permits cached rollout while preserving privacy flags",
+  fableEnv.CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF === "1" &&
+    Object.entries(privateClaudeEnv).every(([name, value]) => fableEnv[name] === value),
+);
+check(
+  "advisor: cached rollout opt-in leaves input untouched",
+  fableEnv !== privateClaudeEnv &&
+    !("CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF" in privateClaudeEnv),
+);
+check(
+  "advisor: other selections do not opt into cached rollout",
+  [undefined, "default", "off", "opus"].every(
+    (advisor) =>
+      claudeAdvisorEnv(privateClaudeEnv, advisor).CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF ===
+      undefined,
+  ),
+);
+check(
+  "advisor: explicit cached rollout setting preserved",
+  ["0", "", "1"].every(
+    (value) =>
+      claudeAdvisorEnv({ CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF: value }, "fable")
+        .CLAUDE_CODE_GB_DISK_CACHE_WHEN_TELEMETRY_OFF === value,
+  ),
 );
 
 // ---- env files
