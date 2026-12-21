@@ -215,3 +215,9 @@ All self-hosted. No CDN. No asset requests leave `127.0.0.1`.
 - **highlight.js** 11 (BSD-3-Clause), 13 languages.
 - `npm run vendor` re-copies fonts and highlight.js from node_modules (copies are committed).
 - Design tokens at the top of `public/style.css`; contrast asserted by `npm run test:ui`.
+
+## License
+
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
+Licensed under [MITNC-1.0](LICENSE) (MIT + NO CLAUDE License).
