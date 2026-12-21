@@ -559,6 +559,7 @@ function onHelloMessage(message) {
   renderThreads();
   openInitialThread();
   maybeOpenWorkflowDialog();
+  void maybeShareFiles();
   void maybeShareLink();
   void maybeSecurityFix();
 }
@@ -5502,6 +5503,58 @@ function maybeOpenWorkflowDialog() {
 let sharingLink = false;
 const SHARE_PICK_TEXT = "Pick a thread for the reel, or tap";
 const FIX_PICK_TEXT = "Pick a thread to fix this finding, or tap";
+const SHARE_FILES_PICK_TEXT = "Pick a thread for the file, or tap";
+// Android share sheet files: the service worker parked them in Cache Storage and redirected to /?share_files=<key>.
+async function readSharedFiles(key) {
+  const cache = await caches.open(`share-files-${key}`);
+  const files = [];
+  for (const request of await cache.keys()) {
+    const response = await cache.match(request);
+    if (!response) continue;
+    const name = decodeURIComponent(response.headers.get("x-file-name") || "file");
+    files.push(
+      new File([await response.blob()], name, {
+        type: response.headers.get("content-type") || "",
+        lastModified: Number(response.headers.get("x-file-modified")) || Date.now(),
+      }),
+    );
+  }
+  return files;
+}
+async function maybeShareFiles() {
+  const params = new URLSearchParams(location.search);
+  const key = params.get("share_files") || "";
+  if (!key || sharingLink) return;
+  sharingLink = true;
+  const text = [params.get("share_title"), params.get("share_text"), params.get("share_url")]
+    .filter(Boolean)
+    .join("\n");
+  for (const name of ["share_files", "share_text", "share_url", "share_title"]) params.delete(name);
+  const query = params.toString();
+  history.replaceState(null, "", `${location.pathname}${query ? `?${query}` : ""}${location.hash}`);
+  try {
+    if (!/^\d+-[\w-]+$/.test(key)) throw new Error("That shared file link is invalid.");
+    let choice = await pickShareTarget(SHARE_FILES_PICK_TEXT);
+    if (choice === "") choice = await createShareThread();
+    if (choice === null) return void toast("Share cancelled");
+    const files = await readSharedFiles(key);
+    if (!files.length) throw new Error("The shared file is gone. Share it again.");
+    if (!(await waitForThread(choice))) throw new Error("The shared thread did not load.");
+    openThread(choice);
+    if (text) {
+      const box = $("input");
+      box.value = box.value.trim() ? `${box.value}\n${text}` : text;
+      saveDraft();
+      sizeInput();
+    }
+    await addFiles(files);
+  } catch (error) {
+    toast(error.message || "Could not attach the shared file.");
+  } finally {
+    caches.delete(`share-files-${key}`).catch(() => {});
+    sharingLink = false;
+  }
+}
 async function maybeShareLink() {
   const params = new URLSearchParams(location.search);
   const text = params.get("share_text") || "";
