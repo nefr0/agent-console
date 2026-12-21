@@ -24,7 +24,59 @@ async function poll() {
 setTimeout(poll, 1000);
 </script></body></html>`;
 
+// Android share sheet: the manifest share_target POSTs multipart to /share-target. Files cannot ride a redirect, so park them
+// in Cache Storage (one cache per share) and send the page to /?share_files=<key>. Text-only shares keep the old
+// /?share_text=...&share_url=... query.
+const SHARE_CACHE = "share-files-";
+const SHARE_TTL_MS = 60 * 60 * 1000;
+
+async function dropStaleShares() {
+  for (const name of await caches.keys()) {
+    if (!name.startsWith(SHARE_CACHE)) continue;
+    if (Date.now() - Number(name.slice(SHARE_CACHE.length).split("-")[0]) > SHARE_TTL_MS)
+      await caches.delete(name);
+  }
+}
+
+async function receiveShare(request) {
+  const form = await request.formData();
+  const query = new URLSearchParams();
+  for (const field of ["title", "text", "url"]) {
+    const value = form.get(`share_${field}`);
+    if (typeof value === "string" && value) query.set(`share_${field}`, value);
+  }
+  const files = form.getAll("files").filter((file) => typeof file !== "string" && file.size > 0);
+  if (files.length) {
+    const key = `${Date.now()}-${crypto.randomUUID()}`;
+    const cache = await caches.open(SHARE_CACHE + key);
+    await Promise.all(
+      files.map((file, index) =>
+        cache.put(
+          `/share-target/${index}`,
+          new Response(file, {
+            headers: {
+              "content-type": file.type || "application/octet-stream",
+              "x-file-name": encodeURIComponent(file.name || "file"),
+              "x-file-modified": String(file.lastModified || Date.now()),
+            },
+          }),
+        ),
+      ),
+    );
+    query.set("share_files", key);
+    await dropStaleShares().catch(() => {});
+  }
+  const search = query.toString();
+  return Response.redirect(new URL(search ? `/?${search}` : "/", self.location.origin).href, 303);
+}
+
 self.addEventListener("fetch", (event) => {
+  if (event.request.method === "POST" && new URL(event.request.url).pathname === "/share-target")
+    return event.respondWith(
+      receiveShare(event.request).catch(() =>
+        Response.redirect(new URL("/", self.location.origin).href, 303),
+      ),
+    );
   if (event.request.mode !== "navigate") return;
   event.respondWith(
     (async () => {

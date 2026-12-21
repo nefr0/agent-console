@@ -23,6 +23,46 @@
       ]
     },
     {
+      "group": "Share files from Android",
+      "icon": "share-2",
+      "direction": "row",
+      "items": [
+        {
+          "id": "sf-manifest",
+          "label": "Share target manifest",
+          "tech": "manifest.webmanifest",
+          "desc": "share_target posts multipart to /share-target and accepts files besides title, text and url; installed PWA must be reinstalled to pick it up",
+          "icon": "file-json",
+          "status": "modified"
+        },
+        {
+          "id": "sf-sw",
+          "label": "Share target worker",
+          "tech": "public/sw.js receiveShare",
+          "desc": "Parks shared files in one Cache Storage entry per share and answers 303 to /?share_files=key; text-only shares keep the old query redirect; stale entries dropped after an hour",
+          "icon": "cog",
+          "status": "added"
+        },
+        {
+          "id": "sf-cache",
+          "label": "Shared file cache",
+          "tech": "Cache Storage share-files-<key>",
+          "desc": "Holds the shared bytes, name, type and modified time between the POST and the page load",
+          "icon": "hard-drive",
+          "status": "added"
+        },
+        {
+          "id": "sf-app",
+          "label": "Share files handler",
+          "tech": "public/app.js maybeShareFiles",
+          "desc": "Thread picker or new thread, reads the cache, attaches files as composer chips, appends shared text to the draft, deletes the cache entry",
+          "icon": "paperclip",
+          "status": "added"
+        }
+      ],
+      "status": "added"
+    },
+    {
       "group": "Instagram fetchPost",
       "icon": "image",
       "items": [
@@ -905,6 +945,9 @@
     {"from": "console-cli", "to": "wt-cli", "label": "worktrees subcommands"},
     {"from": "th-claude", "to": "th-stream", "label": "summarized thinking text"},
     {"from": "th-stream", "to": "th-live", "label": "append to open box"},
-    {"from": "th-mock", "to": "th-stream", "label": "scripted deltas"}
+    {"from": "th-mock", "to": "th-stream", "label": "scripted deltas"},
+    {"from": "sf-manifest", "to": "sf-sw", "label": "POST multipart", "status": "added"},
+    {"from": "sf-sw", "to": "sf-cache", "label": "put files", "status": "added"},
+    {"from": "sf-cache", "to": "sf-app", "label": "read after 303", "status": "added"}
   ]
 }

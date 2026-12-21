@@ -10,9 +10,15 @@
   "background_color": "#131316",
   "theme_color": "#0b0b0d",
   "share_target": {
-    "action": "/",
-    "method": "GET",
-    "params": { "title": "share_title", "text": "share_text", "url": "share_url" }
+    "action": "/share-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "share_title",
+      "text": "share_text",
+      "url": "share_url",
+      "files": [{ "name": "files", "accept": ["*/*", "application/pdf", "image/*"] }]
+    }
   },
   "categories": ["developer", "productivity"],
   "icons": [
