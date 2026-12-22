@@ -12,6 +12,25 @@ Object.assign(process.env, {
   AGENT_CONSOLE_MOCK: "1",
   AGENT_CONSOLE_LABELS: "0",
 });
+const nativeModel = (value: string, family: string, version: string) => ({
+  value,
+  resolvedModel: `claude-${family}-${version.replace(".", "-")}`,
+  displayName: family[0].toUpperCase() + family.slice(1),
+  supportsEffort: true,
+  supportedEffortLevels: ["low", "medium", "high"],
+});
+for (const account of ["sunny", "nefro"])
+  fs.writeFileSync(
+    path.join(data, `claude-models-${account}.json`),
+    JSON.stringify({
+      models: [
+        nativeModel("sonnet", "sonnet", "9.1"),
+        nativeModel("opus", "opus", "9.1"),
+        nativeModel("haiku", "haiku", "8.1"),
+        nativeModel(`${account}-fable`, "fable", account === "sunny" ? "7.1" : "7.2"),
+      ],
+    }),
+  );
 const { Threads } = await import("../server/threads.ts");
 const { providerInfo } = await import("../server/providers/index.ts");
 const threads = new Threads(() => {});
@@ -26,22 +45,22 @@ assert.equal(
 );
 console.log("PASS  explicit default effort stays default");
 
-assert.equal(threads.create({ provider: "claude", cwd: data, model: "haiku" }).effort, "default");
-console.log("PASS  haiku without effort gets default");
+assert.equal(threads.create({ provider: "claude", cwd: data, model: "haiku" }).effort, "medium");
+console.log("PASS  native Haiku effort metadata supplies medium default");
 
 assert.equal(providerInfo().find((p) => p.id === "claude")?.defaultEffort, "medium");
 console.log("PASS  providerInfo exposes defaultEffort");
 
 const claudeInfo = providerInfo().find((provider) => provider.id === "claude");
 assert.ok(claudeInfo?.modelDetails);
-assert.deepEqual(
-  Object.fromEntries(
-    Object.entries(claudeInfo.modelDetails).map(([model, details]) => [model, details.label]),
-  ),
-  { sonnet: "Sonnet 5.6", opus: "Opus 5.6", haiku: "Haiku 5.5", fable: "Fable 5.2" },
-);
-assert.deepEqual(claudeInfo.models, ["sonnet", "opus", "haiku", "fable"]);
-console.log("PASS  providerInfo exposes current Claude versions with stable model aliases");
+assert.equal(claudeInfo.modelDetails.fable.label, "Fable 7.1");
+assert.equal(claudeInfo.modelDetails["sunny-fable"].label, "Fable 7.1");
+assert.deepEqual(claudeInfo.models, ["sonnet", "opus", "haiku", "sunny-fable"]);
+const nefroInfo = claudeInfo.accounts?.find((account) => account.id === "nefro");
+assert.equal(nefroInfo?.modelDetails.fable.label, "Fable 7.2");
+assert.deepEqual(nefroInfo?.models, ["sonnet", "opus", "haiku", "nefro-fable"]);
+assert.equal(nefroInfo?.defaultModel, "opus");
+console.log("PASS  providerInfo exposes native account models plus historical alias metadata");
 
 const mockThread = threads.create({ provider: "mock", cwd: data });
 const forked = threads.fork(mockThread.id, "claude");

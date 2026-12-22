@@ -459,10 +459,29 @@ function accountSelection(thread: Thread, requested: string | undefined) {
   };
 }
 
+function validateAccountModel(
+  prov: Provider | undefined,
+  model: string,
+  previous?: string,
+  selected?: string,
+) {
+  if (
+    prov?.id !== "claude" ||
+    normalizeClaudeAccount(previous) === normalizeClaudeAccount(selected)
+  )
+    return;
+  if (!prov.models(selected).includes(model))
+    throw new Error("Choose a model available for the destination Claude account.");
+}
+
 // Drop patch fields the provider does not offer.
-function sanitizePatch(prov: ReturnType<typeof PROVIDERS.get>, patch: ThreadPatch) {
+function sanitizePatch(
+  prov: ReturnType<typeof PROVIDERS.get>,
+  patch: ThreadPatch,
+  account?: string,
+) {
   if (patch.mode && !prov?.modes.includes(patch.mode)) patch.mode = undefined;
-  if (patch.model && !prov?.models().includes(patch.model)) patch.model = undefined;
+  if (patch.model && !prov?.models(account).includes(patch.model)) patch.model = undefined;
   if (patch.advisor && patch.advisor !== "default" && !prov?.advisors?.includes(patch.advisor))
     patch.advisor = undefined;
   if (patch.checkpoints && !["on", "off"].includes(patch.checkpoints))
@@ -1384,11 +1403,12 @@ export class Threads {
     if (!prov) throw new Error("Unknown provider.");
     const status = prov.status();
     if (!status.ok) throw new Error(`${prov.label} is not ready. ${status.hint ?? ""}`.trim());
+    const account = prov.id === "claude" ? requireClaudeAccount(opts.claudeAccount) : undefined;
     const mode = opts.mode && prov.modes.includes(opts.mode) ? opts.mode : prov.defaultMode;
     const model =
       opts.issueRun && prov.id === "pi"
         ? selectAutomationPiModel(prov.models(), opts.model === "default" ? undefined : opts.model)
-        : opts.model && prov.models().includes(opts.model)
+        : opts.model && prov.models(account).includes(opts.model)
           ? opts.model
           : prov.defaultModel();
     if (!model) throw new Error(`${prov.label} has no models available.`);
@@ -1424,7 +1444,7 @@ export class Threads {
       cwd: opts.cwd,
       mode,
       model,
-      effort: this.validEffort(prov, model, opts.effort),
+      effort: this.validEffort(prov, model, opts.effort, opts.claudeAccount),
       ...(opts.schedule ? { schedule: opts.schedule } : {}),
       ...(opts.issueRun ? { issueRun: opts.issueRun } : {}),
       ...(opts.disposable ? { disposable: 1 as const } : {}),
@@ -1436,10 +1456,15 @@ export class Threads {
     };
   }
 
-  private validEffort(prov: any, model: string, effort?: string): string {
-    if (effort === undefined) return startEffort(prov, model);
+  private validEffort(
+    prov: Provider | undefined,
+    model: string,
+    effort?: string,
+    account?: string,
+  ): string {
+    if (effort === undefined) return prov ? startEffort(prov, model, account) : "default";
     if (!effort || effort === "default") return "default";
-    if (!prov?.modelDetails?.()[model]?.efforts.includes(effort))
+    if (!prov?.modelDetails?.(account)[model]?.efforts.includes(effort))
       throw new Error("Unsupported effort for this model.");
     return effort;
   }
@@ -1535,11 +1560,11 @@ export class Threads {
     if (!thread) return;
     const prov = PROVIDERS.get(thread.provider);
     const { accountChanged, selectedAccount } = accountSelection(thread, patch.claudeAccount);
-    sanitizePatch(prov, patch);
-    const effort =
-      patch.model || patch.effort
-        ? this.validEffort(prov, patch.model || thread.model, patch.effort || "default")
-        : thread.effort;
+    const account = selectedAccount ?? thread.claudeAccount;
+    sanitizePatch(prov, patch, account);
+    const model = patch.model || thread.model;
+    validateAccountModel(prov, model, thread.claudeAccount, account);
+    const effort = this.patchEffort(prov, thread, patch, model, account, accountChanged);
     const settingsChanged = Boolean(patch.mode || patch.model || patch.effort || patch.advisor);
     if (thread.status === "running" && settingsChanged)
       throw new Error("Stop the running turn before changing mode, model or effort.");
@@ -1548,6 +1573,33 @@ export class Threads {
     if (accountChanged) this.kill(threadId, "settings", true);
     if (settingsChanged) this.reconfigure(thread, before);
     this.touch(thread);
+  }
+
+  private patchEffort(
+    prov: Provider | undefined,
+    thread: Thread,
+    patch: ThreadPatch,
+    model: string,
+    account: string | undefined,
+    accountChanged: boolean,
+  ) {
+    if (patch.effort) return this.validEffort(prov, model, patch.effort, account);
+    if (accountChanged) return this.inheritedEffort(prov, model, thread.effort, account);
+    return patch.model ? "default" : thread.effort;
+  }
+
+  private inheritedEffort(
+    prov: Provider | undefined,
+    model: string,
+    effort?: string,
+    account?: string,
+  ) {
+    if (
+      effort === "default" ||
+      (effort && prov?.modelDetails?.(account)[model]?.efforts.includes(effort))
+    )
+      return effort;
+    return prov ? startEffort(prov, model, account) : "default";
   }
 
   private settingsOf(thread: Thread) {
@@ -1605,7 +1657,7 @@ export class Threads {
             .flat()
             .filter((route) => route.provider === t.provider)
             .map((route) => route.model);
-    const available = PROVIDERS.get(t.provider)?.models() ?? [];
+    const available = PROVIDERS.get(t.provider)?.models(t.claudeAccount) ?? [];
     const model = approved.find((model) => model !== t.model && available.includes(model));
     if (!model) return;
     this.update(t.id, { model });
@@ -1658,12 +1710,16 @@ export class Threads {
 
   // The fork's own choices of model, effort, permission mode and Claude account, where the agent offers them
   private applyForkPick(child: Thread, src: Thread, prov: Provider | undefined, pick: ForkPick) {
-    if (pick.model && prov?.models().includes(pick.model)) child.model = pick.model;
-    if (pick.effort || child.model !== src.model)
-      child.effort = this.validEffort(prov, child.model, pick.effort ?? child.effort);
-    if (pick.mode && prov?.modes.includes(pick.mode as Mode)) child.mode = pick.mode as Mode;
     if (child.provider === "claude" && pick.claudeAccount !== undefined)
       child.claudeAccount = requireClaudeAccount(pick.claudeAccount);
+    if (pick.model && prov?.models(child.claudeAccount).includes(pick.model))
+      child.model = pick.model;
+    validateAccountModel(prov, child.model, src.claudeAccount, child.claudeAccount);
+    if (pick.effort)
+      child.effort = this.validEffort(prov, child.model, pick.effort, child.claudeAccount);
+    else if (child.model !== src.model || child.claudeAccount !== src.claudeAccount)
+      child.effort = this.inheritedEffort(prov, child.model, child.effort, child.claudeAccount);
+    if (pick.mode && prov?.modes.includes(pick.mode as Mode)) child.mode = pick.mode as Mode;
   }
 
   getTodos(threadId: string): Todo[] {
@@ -2714,7 +2770,7 @@ export class Threads {
 
   private applyCommandSetting(thread: Thread, name: string, args: string) {
     if (name === "model" && args) {
-      if (!PROVIDERS.get(thread.provider)?.models().includes(args))
+      if (!PROVIDERS.get(thread.provider)?.models(thread.claudeAccount).includes(args))
         throw new Error("Unknown model. Choose one from the model menu.");
       this.update(thread.id, { model: args });
     } else if (name === "effort" && args) this.update(thread.id, { effort: args });

@@ -103,7 +103,12 @@ import { promptOverhead } from "./prompt-overhead.ts";
 import { BRAIN_BIN } from "./providers/brain.ts";
 import { claudeAccounts, claudeUsageKey } from "./providers/claude-accounts.ts";
 import { childEnv } from "./providers/env.ts";
-import { providerInfo, refreshCodexModels, refreshPiModels } from "./providers/index.ts";
+import {
+  providerInfo,
+  refreshClaudeModels,
+  refreshCodexModels,
+  refreshPiModels,
+} from "./providers/index.ts";
 import { effortModelPath } from "./providers/triage-effort.ts";
 import { describe, Schedules } from "./schedules.ts";
 import { mountSecurity } from "./security.ts";
@@ -1214,6 +1219,8 @@ app.post(
       }
       if (req.body?.code === undefined) return res.json(await startClaudeLogin(account));
       await finishClaudeLogin(account, req.body.code);
+      await refreshClaudeModels(account);
+      broadcast({ t: "providers", providers: providerInfo() });
       res.json({ ok: true, providers: providerInfo() });
     } catch (e: any) {
       res.status(400).json({ error: e?.message || "Sign-in failed." });
@@ -2617,10 +2624,16 @@ for (const sig of ["SIGINT", "SIGTERM"] as const) {
   });
 }
 if (process.env.AGENT_CONSOLE_MOCK !== "1") {
+  const refreshed = (updated: boolean) => {
+    if (updated) broadcast({ t: "providers", providers: providerInfo() });
+  };
   const refresh = () =>
-    refreshCodexModels().then((updated) => {
-      if (updated) broadcast({ t: "providers", providers: providerInfo() });
-    });
+    Promise.all([
+      refreshCodexModels().then(refreshed),
+      ...claudeAccounts()
+        .filter((account) => account.ready)
+        .map((account) => refreshClaudeModels(account.id).then(refreshed)),
+    ]);
   const initial = refresh();
   let startupTimeout: NodeJS.Timeout | undefined;
   await Promise.race([
