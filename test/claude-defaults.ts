@@ -32,6 +32,17 @@ console.log("PASS  haiku without effort gets default");
 assert.equal(providerInfo().find((p) => p.id === "claude")?.defaultEffort, "medium");
 console.log("PASS  providerInfo exposes defaultEffort");
 
+const claudeInfo = providerInfo().find((provider) => provider.id === "claude");
+assert.ok(claudeInfo?.modelDetails);
+assert.deepEqual(
+  Object.fromEntries(
+    Object.entries(claudeInfo.modelDetails).map(([model, details]) => [model, details.label]),
+  ),
+  { sonnet: "Sonnet 5.6", opus: "Opus 5.6", haiku: "Haiku 5.5", fable: "Fable 5.2" },
+);
+assert.deepEqual(claudeInfo.models, ["sonnet", "opus", "haiku", "fable"]);
+console.log("PASS  providerInfo exposes current Claude versions with stable model aliases");
+
 const mockThread = threads.create({ provider: "mock", cwd: data });
 const forked = threads.fork(mockThread.id, "claude");
 assert.deepEqual([forked.model, forked.effort], ["opus", "medium"]);

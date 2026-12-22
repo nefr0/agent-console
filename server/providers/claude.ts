@@ -529,10 +529,15 @@ export const claude: Provider = {
   defaultEffort: "medium",
   modelDetails: () =>
     Object.fromEntries(
-      ["sonnet", "opus", "haiku", "fable"].map((id) => [
+      Object.entries({
+        sonnet: "Sonnet 5.6",
+        opus: "Opus 5.6",
+        haiku: "Haiku 5.5",
+        fable: "Fable 5.2",
+      }).map(([id, label]) => [
         id,
         {
-          label: id[0].toUpperCase() + id.slice(1),
+          label,
           efforts: id === "haiku" ? [] : ["low", "medium", "high", "xhigh", "max", "ultracode"],
         },
       ]),
