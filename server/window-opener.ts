@@ -27,7 +27,7 @@ export const OPENER_DEFAULTS: OpenerConfig = {
 };
 export const OPENER_ROUTES: Record<string, { model: string; effort: string }> = {
   claude: { model: "sonnet", effort: "low" },
-  codex: { model: "gpt-6.1-sol", effort: "low" },
+  codex: { model: "gpt-6-luna", effort: "low" },
 };
 const MIN_GAP_MS = 10 * 60_000; // a window just opened may not show in usage yet: never open twice in a row
 
