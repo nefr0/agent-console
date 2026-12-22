@@ -12,7 +12,10 @@ export function adaptItem(item: any, done: boolean): any {
     return done
       ? {
           type: "item.completed",
-          item: { ...item, text: [...(item.summary || []), ...(item.content || [])].join("\n") },
+          item: {
+            ...item,
+            text: Array.isArray(item.summary) ? item.summary.join("\n") : "",
+          },
         }
       : undefined;
   if (!ITEM_TYPES[item.type]) return undefined;
