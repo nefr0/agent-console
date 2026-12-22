@@ -5,6 +5,7 @@ import { mock } from "./mock.ts";
 import { pi } from "./pi.ts";
 import type { Provider } from "./types.ts";
 
+export { refreshCodexModels } from "./codex-models.ts";
 export { refreshPiModels } from "./pi.ts";
 export * from "./types.ts";
 

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startCodexApp } from "./codex-app.ts";
+import { codexModels } from "./codex-models.ts";
 import { codexWebTool } from "./codex-web.ts";
 import {
   type Agent,
@@ -14,6 +15,8 @@ import {
   type Provider,
   type ThreadSpec,
 } from "./types.ts";
+
+export { codexModels } from "./codex-models.ts";
 
 // Persistent Codex app-server owns each active session and accepts native mid-turn steering.
 // The pure exec translator is shared with the app-server item adapter and historical fixtures.
@@ -234,53 +237,6 @@ const loggedIn = () =>
 let sandbox: boolean | undefined;
 const sandboxWorks = () =>
   (sandbox ??= spawnSync("unshare", ["--user", "true"], { stdio: "ignore" }).status === 0);
-
-// Read only the public model metadata from the CLI's account-specific cache. Never expose prompts or auth data.
-export function codexModels() {
-  const home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
-  let models: any[] = [];
-  try {
-    models = JSON.parse(fs.readFileSync(path.join(home, "models_cache.json"), "utf8")).models || [];
-  } catch {}
-  const details: Record<
-    string,
-    { label: string; description?: string; efforts: string[]; defaultEffort?: string }
-  > = {};
-  details.default = {
-    label: "CLI default",
-    description:
-      "Inherits Codex configuration, project overrides and CLI defaults. Select a model to pin it for this thread.",
-    efforts: [],
-  };
-  for (const m of models) {
-    if (m.visibility !== "list" || typeof m.slug !== "string") continue;
-    details[m.slug] = {
-      label: m.display_name || m.slug,
-      description: m.description,
-      efforts: (m.supported_reasoning_levels || [])
-        .map((e: any) => e.effort)
-        .filter((e: any) => typeof e === "string"),
-      defaultEffort: m.default_reasoning_level,
-    };
-  }
-  for (const id of (process.env.AGENT_CONSOLE_CODEX_MODELS || "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean)) {
-    details[id] ||= {
-      label: id,
-      description: "Configured model; supported effort levels are unknown.",
-      efforts: [],
-    };
-  }
-  const known = Object.entries(details)
-    .filter(([id, m]) => id !== "default" && m.efforts.length)
-    .map(([, m]) => m.efforts);
-  details.default.efforts = known.length
-    ? known[0].filter((e) => known.every((levels) => levels.includes(e)))
-    : [];
-  return details;
-}
 
 export const codex: Provider = {
   id: "codex",

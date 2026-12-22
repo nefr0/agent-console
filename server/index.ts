@@ -103,7 +103,7 @@ import { promptOverhead } from "./prompt-overhead.ts";
 import { BRAIN_BIN } from "./providers/brain.ts";
 import { claudeAccounts, claudeUsageKey } from "./providers/claude-accounts.ts";
 import { childEnv } from "./providers/env.ts";
-import { providerInfo, refreshPiModels } from "./providers/index.ts";
+import { providerInfo, refreshCodexModels, refreshPiModels } from "./providers/index.ts";
 import { effortModelPath } from "./providers/triage-effort.ts";
 import { describe, Schedules } from "./schedules.ts";
 import { mountSecurity } from "./security.ts";
@@ -2615,5 +2615,21 @@ for (const sig of ["SIGINT", "SIGTERM"] as const) {
     shuttingDown = true;
     void shutdown(sig);
   });
+}
+if (process.env.AGENT_CONSOLE_MOCK !== "1") {
+  const refresh = () =>
+    refreshCodexModels().then((updated) => {
+      if (updated) broadcast({ t: "providers", providers: providerInfo() });
+    });
+  const initial = refresh();
+  let startupTimeout: NodeJS.Timeout | undefined;
+  await Promise.race([
+    initial,
+    new Promise<void>((resolve) => {
+      startupTimeout = setTimeout(resolve, 3000);
+    }),
+  ]);
+  clearTimeout(startupTimeout);
+  setInterval(() => void refresh(), 15 * 60_000).unref();
 }
 startServing();
