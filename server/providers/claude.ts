@@ -170,6 +170,15 @@ function askPermission(ctx: ControlContext, event: any, req: any) {
   });
 }
 
+// Bypass mode still asks when the CLI cannot prove which files an `rm` deletes. The user opted out of those cards.
+// Reasons naming a critical path or drive keep asking.
+function isUnprovenRemoval(ctx: ControlContext, req: any): boolean {
+  if (ctx.mode !== "bypassPermissions" || !ctx.interactive) return false;
+  if (req.tool_name !== "Bash" || req.decision_reason_type !== "safetyCheck") return false;
+  const reason = String(req.decision_reason ?? "");
+  return /\brm(dir)?\b/.test(reason) && !/critical|drive (root|path)/i.test(reason);
+}
+
 function handleControlRequest(ctx: ControlContext, event: any) {
   const req = event.request ?? {};
   if (req.subtype !== "can_use_tool") {
@@ -190,7 +199,11 @@ function handleControlRequest(ctx: ControlContext, event: any) {
     req.tool_name === "mcp__agent_console__session_redact" &&
     (["scan", "verify", "status"].includes(redactionAction) ||
       (redactionAction === "apply" && ctx.mode === "bypassPermissions"));
-  if (AUTO_ALLOWED_TOOLS.includes(req.tool_name) || redactionAllowed) {
+  if (
+    AUTO_ALLOWED_TOOLS.includes(req.tool_name) ||
+    redactionAllowed ||
+    isUnprovenRemoval(ctx, req)
+  ) {
     respondControl(ctx, event.request_id, {
       behavior: "allow",
       updatedInput: req.input ?? {},
@@ -314,6 +327,9 @@ export function claudeControl(
   };
   return {
     pending: ctx.pending,
+    setMode(next: string) {
+      ctx.mode = next;
+    },
     cancelAll() {
       for (const questionId of ctx.pending.keys())
         emit({ type: "question_answer", id: questionId, cancelled: true });
@@ -575,7 +591,11 @@ export const claude: Provider = {
           }),
         );
       },
-      configure: (from, target) => configureClaude(run, from, target, t.claudeAccount),
+      configure: (from, target) => {
+        const applied = configureClaude(run, from, target, t.claudeAccount);
+        if (applied) control.setMode(target.mode);
+        return applied;
+      },
       abort: () => {
         control.cancelAll();
         proc.abort();

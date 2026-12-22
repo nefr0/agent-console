@@ -77,6 +77,44 @@ bash("permission");
 assert.equal(lastReply().behavior, "deny");
 assert.equal(control.pending.size, 0);
 
+const bypassEvents: any[] = [];
+const bypassControl = (interactive: boolean) =>
+  claudeControl(
+    (m) => writes.push(m),
+    (e) => bypassEvents.push(e),
+    "bypassPermissions",
+    { interactive },
+  );
+const bypass = bypassControl(true);
+const removal = (control: typeof bypass, reason: string, type = "safetyCheck", tool = "Bash") => {
+  const cards = bypassEvents.length;
+  control.handle({
+    type: "control_request",
+    request_id: `rm-${writes.length}-${cards}`,
+    request: {
+      subtype: "can_use_tool",
+      tool_name: tool,
+      input: { command: "rm -rf $d" },
+      decision_reason: reason,
+      decision_reason_type: type,
+    },
+  });
+  return bypassEvents.length > cards ? "asked" : lastReply().behavior;
+};
+const unproven = "This shell -c script runs rm and could not be checked";
+assert.equal(removal(bypass, unproven), "allow");
+assert.equal(
+  removal(bypass, "Dangerous rm operation on '*': Claude Code can't follow the directory changes"),
+  "allow",
+);
+assert.equal(removal(bypass, "Dangerous rm operation on critical path: /"), "asked");
+assert.equal(removal(bypass, "Dangerous rm operation on drive root: C:"), "asked");
+assert.equal(removal(bypass, unproven, "rule"), "asked");
+assert.equal(removal(bypass, unproven, "safetyCheck", "Write"), "asked");
+assert.equal(removal(bypassControl(false), unproven), "deny");
+bypass.setMode("plan"); // live switch out of bypass
+assert.equal(removal(bypass, unproven), "asked");
+
 const perm = claudeControl(
   (m) => writes.push(m),
   (e) => events.push(e),
