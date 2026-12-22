@@ -108,8 +108,8 @@ export class SubagentTracker {
     if (!done || !item.agentThreadId) return;
     const child = this.children.get(item.agentThreadId);
     if (item.kind === "started" && !child) this.started(item);
-    else if (child && item.prompt) this.setPrompt(child, item.prompt);
-    else if (item.kind === "completed" && child && !child.done)
+    if (child && item.prompt) this.setPrompt(child, item.prompt);
+    if (item.kind === "completed" && child && !child.done)
       this.completed(item.agentThreadId, child, busy);
   }
 
@@ -198,6 +198,7 @@ export class SubagentTracker {
 
   private completed(threadId: string, child: ChildAgent, busy: boolean): void {
     child.done = true;
+    child.summaries.clear();
     this.ctx.event({
       type: "system",
       subtype: "task_notification",

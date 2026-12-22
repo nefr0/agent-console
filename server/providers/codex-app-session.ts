@@ -34,7 +34,6 @@ const NOTIFICATION_HANDLERS = new Map<string, NotificationHandler>([
   ["turn/started", (session, params) => session.turnStarted(params)],
   ["turn/completed", (session, params) => session.turnCompleted(params)],
   ["item/started", (session, params) => session.itemEvent(params, false)],
-  ["item/updated", (session, params) => session.itemEvent(params, false)],
   ["item/reasoning/summaryTextDelta", (session, params) => session.reasoningDelta(params)],
   ["item/completed", (session, params) => session.itemEvent(params, true)],
   ["thread/tokenUsage/updated", (session, params) => session.tokenUsageUpdated(params)],
@@ -178,6 +177,7 @@ export class CodexAppSession {
     this.operation = undefined;
     this.active = undefined;
     clearTimeout(this.compactTimer);
+    this.summaries.clear();
     let message = error;
     if (wasCompact && !this.compactConfirmed && !message)
       message = "Codex did not confirm context compaction.";
@@ -306,7 +306,8 @@ export class CodexAppSession {
     this.subagents.noteParentActivity(item.type);
     if (item.type === "subAgentActivity") {
       this.subagents.onActivity(item, done, Boolean(this.operation));
-      if (item.kind === "started" && typeof item.prompt !== "string")
+      const child = this.subagents.children.get(item.agentThreadId);
+      if (done && item.kind === "started" && child && !child.promptSent)
         this.resolveSpawnPrompt(item, 0);
       return;
     }
@@ -487,6 +488,7 @@ export class CodexAppSession {
 
   stop(hard: boolean): void {
     this.operation = undefined;
+    this.summaries.clear();
     clearTimeout(this.compactTimer);
     this.cancelQuestions();
     if (hard) this.proc.kill();
