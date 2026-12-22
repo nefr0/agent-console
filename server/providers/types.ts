@@ -126,8 +126,10 @@ export interface Provider {
   note?: string; // shown under the agent picker
   advisors?: string[]; // second-opinion models the harness can consult (Claude's advisor tool)
   steer?: boolean; // the harness accepts messages mid-turn (Agent.steer)
-  models(): string[];
-  modelDetails?(): Record<
+  models(account?: string): string[];
+  modelDetails?(
+    account?: string,
+  ): Record<
     string,
     { label: string; description?: string; efforts: string[]; defaultEffort?: string }
   >;

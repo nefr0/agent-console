@@ -2,11 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { launch as sandboxLaunch } from "../automation/sandbox.ts";
-import { headroom } from "../headroom.ts";
 import { toolEnvFile } from "../tool-priority.ts";
 import { threadDir } from "../uploads.ts";
 import { personaFor, personaPath, stylePreamble } from "./brain.ts";
-import { claudeConfigDir, requireClaudeAccount } from "./claude-accounts.ts";
+import { requireClaudeAccount } from "./claude-accounts.ts";
+import { claudeAccountEnv, claudeRoutingEnv } from "./claude-env.ts";
+import { claudeAcceptedModels, claudeCatalog, resolveClaudeModel } from "./claude-models.ts";
 import { consoleMcpServer } from "./console-mcp.mjs";
 import { parseJson, spawnLines } from "./proc.ts";
 import {
@@ -22,13 +23,7 @@ import {
   type ThreadSpec,
 } from "./types.ts";
 
-// never let the subscription login be silently replaced by metered API billing
-const SCRUBBED_ENV = [
-  "ANTHROPIC_API_KEY",
-  "ANTHROPIC_AUTH_TOKEN",
-  "CLAUDE_CODE_OAUTH_TOKEN",
-  "CLAUDECODE",
-];
+export { claudeRoutingEnv } from "./claude-env.ts";
 
 // Lean context: every connected MCP server adds its tool names and usage instructions to every turn (about 4k tokens for the claude.ai
 // connectors plus project servers). Threads load only the servers named in AGENT_CONSOLE_MCP (comma list from ~/.claude.json, default none:
@@ -351,30 +346,21 @@ export function claudeControl(
 }
 
 // Empty string disables the advisor in the installed CLI settings schema; omitted inherits user/project settings.
-export function claudeAdvisorArgs(advisor?: string): string[] {
+export function claudeAdvisorArgs(advisor?: string, account?: string): string[] {
   if (advisor === "off") return ["--settings", JSON.stringify({ advisorModel: "" })];
-  return advisor && advisor !== "default" ? ["--advisor", advisor] : [];
+  return advisor && advisor !== "default"
+    ? ["--advisor", resolveClaudeModel(advisor, account)]
+    : [];
 }
 
 // Console schedules idle compaction itself. Keep the CLI's independent idle timer off,
 // including when a thread opts out, while preserving native context-limit compaction.
-export function claudeConsoleSettingsArgs(advisor?: string): string[] {
-  const args = claudeAdvisorArgs(advisor);
+export function claudeConsoleSettingsArgs(advisor?: string, account?: string): string[] {
+  const args = claudeAdvisorArgs(advisor, account);
   if (args[0] === "--settings") {
     return ["--settings", JSON.stringify({ ...JSON.parse(args[1]), idleCompaction: false })];
   }
   return ["--settings", JSON.stringify({ idleCompaction: false }), ...args];
-}
-
-// A nested console can inherit its parent's local proxy URL. Never keep that
-// managed URL when this console has disabled the proxy or cannot reach it.
-export function claudeRoutingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const routed = { ...env };
-  if (routed.ANTHROPIC_BASE_URL?.replace(/\/+$/, "") === headroom.state().url)
-    delete routed.ANTHROPIC_BASE_URL;
-  const proxy = headroom.url();
-  if (proxy && !routed.ANTHROPIC_BASE_URL) routed.ANTHROPIC_BASE_URL = proxy;
-  return routed;
 }
 
 export function claudeAdvisorEnv(env: NodeJS.ProcessEnv, advisor?: string): NodeJS.ProcessEnv {
@@ -406,13 +392,13 @@ export function claudeStartArgs(thread: ThreadSpec): string[] {
     "--add-dir",
     threadDir(thread.id), // attachments live outside the project; without this plan/accept-edits could not read them
     "--model",
-    thread.model,
+    resolveClaudeModel(thread.model, thread.claudeAccount),
   ];
   // hidden flag (CLI 2.1.319): the showThinkingSummaries setting is ignored in -p mode, so thinking_delta stays empty without it
   if (process.env.AGENT_CONSOLE_CLAUDE_THINKING !== "omitted")
     args.push("--thinking-display", "summarized");
   if (thread.effort && thread.effort !== "default") args.push("--effort", thread.effort);
-  args.push(...claudeConsoleSettingsArgs(thread.advisor));
+  args.push(...claudeConsoleSettingsArgs(thread.advisor, thread.claudeAccount));
   args.push(...leanMcpArgs());
   const persona = personaFor(thread);
   if (fs.existsSync(personaPath(persona))) args.push("--agent", persona); // replaces the default system prompt; the persona carries the role rules
@@ -429,13 +415,14 @@ export function claudeStartArgs(thread: ThreadSpec): string[] {
 }
 
 function claudeStartEnv(thread: ThreadSpec, account: ReturnType<typeof requireClaudeAccount>) {
-  const env = claudeAdvisorEnv(claudeRoutingEnv(process.env), thread.advisor);
+  const env = claudeAdvisorEnv(
+    claudeAccountEnv(account, claudeRoutingEnv(process.env)),
+    thread.advisor,
+  );
   env.AGENT_CONSOLE_THREAD = thread.id;
   env.ENABLE_TOOL_SEARCH = "false"; // deferred tool loading changes the tools array mid-thread and busts the prompt cache
   const toolEnv = toolEnvFile();
   if (toolEnv && !env.CLAUDE_ENV_FILE) env.CLAUDE_ENV_FILE = toolEnv; // Bash commands start at the lower tool priority
-  if (account === "nefro") env.CLAUDE_CONFIG_DIR = claudeConfigDir(account);
-  for (const name of SCRUBBED_ENV) delete env[name];
   return env;
 }
 
@@ -506,7 +493,12 @@ function claudeEffortLevel(effort?: string) {
   return !!effort && effort !== "default" && effort !== "ultracode"; // default/ultracode change flags, not a level
 }
 
-function configureClaude(run: ClaudeRun, from: Settings, target: Settings): boolean {
+export function configureClaude(
+  run: ClaudeRun,
+  from: Settings,
+  target: Settings,
+  account?: string,
+): boolean {
   // the CLI refuses to enter bypassPermissions unless launched in it ("bypass_not_launched"): restart for that
   if (target.mode === "bypassPermissions" && from.mode !== target.mode) return false;
   if (
@@ -523,7 +515,8 @@ function configureClaude(run: ClaudeRun, from: Settings, target: Settings): bool
         request,
       }),
     );
-  if (from.model !== target.model) ask({ subtype: "set_model", model: target.model });
+  if (from.model !== target.model)
+    ask({ subtype: "set_model", model: resolveClaudeModel(target.model, account) });
   if (from.mode !== target.mode) ask({ subtype: "set_permission_mode", mode: target.mode });
   if (from.effort !== target.effort)
     ask({
@@ -540,24 +533,10 @@ export const claude: Provider = {
   defaultMode: "bypassPermissions",
   advisors: ["off", "opus", "fable"],
   steer: true,
-  models: () => ["sonnet", "opus", "haiku", "fable"],
+  models: claudeAcceptedModels,
   defaultModel: () => "opus",
   defaultEffort: "medium",
-  modelDetails: () =>
-    Object.fromEntries(
-      Object.entries({
-        sonnet: "Sonnet 5.6",
-        opus: "Opus 5.6",
-        haiku: "Haiku 5.5",
-        fable: "Fable 5.2",
-      }).map(([id, label]) => [
-        id,
-        {
-          label,
-          efforts: id === "haiku" ? [] : ["low", "medium", "high", "xhigh", "max", "ultracode"],
-        },
-      ]),
-    ),
+  modelDetails: (account?: string) => claudeCatalog(account).modelDetails,
   status: () => ({ ok: true }),
   start(t: ThreadSpec, ctx: AgentCtx): Agent {
     const account = requireClaudeAccount(t.claudeAccount);
@@ -613,7 +592,7 @@ export const claude: Provider = {
         );
       },
       configure: (from, target) => {
-        const applied = configureClaude(run, from, target);
+        const applied = configureClaude(run, from, target, t.claudeAccount);
         if (applied) control.setMode(target.mode);
         return applied;
       },

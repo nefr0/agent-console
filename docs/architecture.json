@@ -686,6 +686,36 @@
           "status": "added"
         }
       ]
+    },
+    {
+      "group": "Claude model discovery",
+      "icon": "list",
+      "items": [
+        {
+          "id": "claude-catalog",
+          "label": "Per-account Claude catalogs",
+          "tech": "claude-models.ts",
+          "desc": "Native model values, resolved version labels and effort levels; legacy aliases map to the same target",
+          "icon": "list",
+          "status": "added"
+        },
+        {
+          "id": "claude-discovery",
+          "label": "Claude initialization metadata",
+          "tech": "stream-json control initialize",
+          "desc": "Isolated account configuration; no prompt or model generation; bounded process cleanup",
+          "icon": "terminal",
+          "status": "added"
+        },
+        {
+          "id": "claude-snapshot",
+          "label": "Account catalog snapshots",
+          "tech": "Private Console data directory",
+          "desc": "Separate account metadata; cached fallback when discovery fails",
+          "icon": "database",
+          "status": "added"
+        }
+      ]
     }
   ],
   "edges": [
@@ -981,6 +1011,9 @@
     {"from": "sf-cache", "to": "sf-app", "label": "read after 303", "status": "added"},
     {"from": "app", "to": "codex-catalog", "label": "provider labels and effort choices", "status": "added"},
     {"from": "codex-catalog", "to": "codex-discovery", "label": "initialize and paginated model/list", "status": "added"},
-    {"from": "codex-catalog", "to": "codex-snapshot", "label": "save catalog; restore fallback", "status": "added"}
+    {"from": "codex-catalog", "to": "codex-snapshot", "label": "save catalog; restore fallback", "status": "added"},
+    {"from": "app", "to": "claude-catalog", "label": "selected account model metadata", "status": "added"},
+    {"from": "claude-catalog", "to": "claude-discovery", "label": "initialize per ready account", "status": "added"},
+    {"from": "claude-catalog", "to": "claude-snapshot", "label": "account fallback", "status": "added"}
   ]
 }

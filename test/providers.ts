@@ -17,6 +17,9 @@ import { excerpt, mcpName, mcpSketch, needsLabel, parseLabels } from "../server/
 import { normTool, parsePiModels, piTranslator } from "../server/providers/pi.ts";
 import { cleanTitle, titleInput, titleText } from "../server/providers/title.ts";
 
+const catalogData = fs.mkdtempSync(path.join(os.tmpdir(), "ac-provider-catalog-"));
+process.env.AGENT_CONSOLE_DATA = catalogData;
+
 let failed = 0;
 const check = (name: string, ok: boolean, extra = "") => {
   console.log(`${ok ? "PASS" : "FAIL"}  ${name} ${ok ? "" : extra}`);
@@ -676,4 +679,5 @@ try {
 }
 
 console.log(failed ? `\n${failed} FAILED` : "\nall passed");
+fs.rmSync(catalogData, { recursive: true, force: true });
 process.exit(failed ? 1 : 0);

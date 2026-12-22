@@ -120,6 +120,85 @@ try {
     if (resume >= 0) assert.equal(call.args[resume + 1], second.sessionId);
     assert.equal(call.args.includes("--fork-session"), t === fork);
   }
+  const offeredModels = (account?: string) => [
+    "opus",
+    "sonnet",
+    "haiku",
+    "fable",
+    account === "nefro" ? "nefro-native" : "sunny-native",
+  ];
+  const offeredDetails = (account?: string) =>
+    Object.fromEntries(
+      offeredModels(account).map((model) => [
+        model,
+        {
+          label: model,
+          efforts: account === "nefro" ? ["low", "medium"] : ["medium", "high"],
+        },
+      ]),
+    );
+  PROVIDERS.set("claude", { ...claude, models: offeredModels, modelDetails: offeredDetails });
+  const nativeSunny = threads.create({ cwd: home, model: "sunny-native", effort: "high" });
+  const nativeNefro = threads.create({
+    cwd: home,
+    claudeAccount: "nefro",
+    model: "nefro-native",
+    effort: "low",
+  });
+  assert.equal(nativeNefro.model, "nefro-native");
+  assert.equal(nativeNefro.effort, "low");
+  assert.throws(
+    () =>
+      threads.create({ cwd: home, claudeAccount: "nefro", model: "nefro-native", effort: "high" }),
+    /Unsupported effort/,
+  );
+  assert.throws(
+    () => threads.update(nativeSunny.id, { claudeAccount: "nefro" }),
+    /destination Claude account/,
+  );
+  assert.equal(nativeSunny.claudeAccount, "sunny");
+  const crossedNative = threads.fork(nativeSunny.id, undefined, false, {
+    claudeAccount: "nefro",
+    model: "nefro-native",
+  });
+  assert.equal(crossedNative.model, "nefro-native");
+  assert.equal(crossedNative.effort, "medium");
+  assert.throws(
+    () => threads.fork(nativeSunny.id, undefined, false, { claudeAccount: "nefro" }),
+    /destination Claude account/,
+  );
+  assert.throws(
+    () =>
+      threads.fork(nativeSunny.id, undefined, false, {
+        claudeAccount: "nefro",
+        model: "nefro-native",
+        effort: "high",
+      }),
+    /Unsupported effort/,
+  );
+  threads.update(nativeSunny.id, { claudeAccount: "nefro", model: "nefro-native" });
+  assert.equal(nativeSunny.model, "nefro-native");
+  assert.equal(nativeSunny.effort, "medium");
+  assert.throws(
+    () =>
+      threads.update(nativeSunny.id, {
+        claudeAccount: "sunny",
+        model: "sunny-native",
+        effort: "low",
+      }),
+    /Unsupported effort/,
+  );
+  assert.equal(nativeSunny.claudeAccount, "nefro");
+  const aliasThread = threads.create({ cwd: home, model: "fable", effort: "high" });
+  threads.update(aliasThread.id, { claudeAccount: "nefro" });
+  assert.equal(aliasThread.model, "fable");
+  assert.equal(aliasThread.effort, "medium");
+  for (const created of [nativeSunny, nativeNefro, crossedNative, aliasThread])
+    threads.remove(created.id);
+  PROVIDERS.set("claude", claude);
+  console.log(
+    "PASS account catalog: destination validation, native IDs, legacy aliases, explicit and inherited efforts",
+  );
   const contexts = new Map<string, any>();
   PROVIDERS.set("claude", {
     ...claude,
@@ -128,6 +207,7 @@ try {
       return { alive: true, send() {}, abort() {}, kill() {} };
     },
   });
+  for (const active of [sunny, second]) threads.update(active.id, { checkpoints: "off" });
   threads.send(sunny.id, "Offline fixture.");
   threads.send(second.id, "Offline fixture.");
   for (const [t, utilization] of [
