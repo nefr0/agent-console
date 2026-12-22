@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { launch as sandboxLaunch } from "../automation/sandbox.ts";
 import { retryEvent } from "../turn-timing.ts";
 import { harnessInstructions, personaFor, personaInstructions } from "./brain.ts";
-import { adaptItem } from "./codex-app-items.ts";
+import { adaptItem, SummaryAccumulator } from "./codex-app-items.ts";
 import { codexQuestion } from "./codex-app-questions.ts";
 import { CodexRpc } from "./codex-app-rpc.ts";
 import { SubagentTracker } from "./codex-app-subagents.ts";
@@ -117,9 +117,7 @@ export class CodexAppSession {
   compactTimer: NodeJS.Timeout | undefined;
   total: any;
   baseline: any;
-  private readonly reasoning = new Map<string, { index: number; streamed: boolean }>();
-  private reasoningIndex = 0;
-  private readonly reasoningText = new Map<string, string>();
+  private readonly summaries = new SummaryAccumulator();
   readonly asks = new Map<string, PendingAsk>(); // pending questions by canonical id
   // App-server request ids restart with each child process. History persists
   // across those restarts, so canonical ids also need a process-specific prefix.
@@ -300,6 +298,7 @@ export class CodexAppSession {
         : params.turn?.error?.message || `Codex turn ${params.turn?.status || "failed"}.`,
     );
     this.subagents.wakeUnseen();
+    this.summaries.clear();
   }
 
   itemEvent(params: any, done: boolean): void {
@@ -352,52 +351,21 @@ export class CodexAppSession {
 
   private reasoningEvent(item: any, done: boolean): void {
     if (typeof item.id !== "string") return;
-    const state = this.reasoning.get(item.id) || { index: this.reasoningIndex++, streamed: false };
-    const delta = item.summaryTextDelta ?? item.summary_text_delta;
-    if (typeof delta === "string" && delta) {
-      state.streamed = true;
-      this.ctx.event({
-        type: "stream_event",
-        event: {
-          type: "content_block_delta",
-          index: state.index,
-          delta: { type: "thinking_delta", thinking: delta },
-        },
-      });
-    }
-    if (done) this.reasoning.delete(item.id);
-    else this.reasoning.set(item.id, state);
     if (done) {
-      const text = this.reasoningText.get(item.id);
-      const row = adaptItem(
-        text && (!Array.isArray(item.summary) || !item.summary.length)
-          ? { ...item, summary: [text] }
-          : item,
-        true,
-      );
+      const row = adaptItem(this.summaries.complete(item), true);
       if (row) this.translate(row);
-      this.reasoningText.delete(item.id);
     }
   }
 
   reasoningDelta(params: any): void {
-    if (typeof params.itemId !== "string" || typeof params.delta !== "string") return;
-    this.reasoningText.set(
-      params.itemId,
-      `${this.reasoningText.get(params.itemId) || ""}${params.delta}`,
-    );
-    const state = this.reasoning.get(params.itemId) || {
-      index: this.reasoningIndex++,
-      streamed: false,
-    };
-    state.streamed = true;
-    this.reasoning.set(params.itemId, state);
+    const delta = this.summaries.append(params);
+    if (!delta) return;
     this.ctx.event({
       type: "stream_event",
       event: {
         type: "content_block_delta",
-        index: state.index,
-        delta: { type: "thinking_delta", thinking: params.delta },
+        index: delta.summaryIndex,
+        delta: { type: "thinking_delta", thinking: delta.delta },
       },
     });
   }
