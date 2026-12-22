@@ -24,11 +24,91 @@ const thread = {
   cost: 0,
   createdAt: 1,
   updatedAt: 1,
+  lastRun: {
+    model: "gpt-6.1-sol",
+    effort: "medium",
+    source: "Codex CLI",
+    input_tokens: 680,
+    output_tokens: 218,
+    reasoning_output_tokens: 123,
+  },
 };
 fs.mkdirSync(path.join(data, "logs"), { recursive: true });
 fs.mkdirSync(shots, { recursive: true });
 fs.writeFileSync(path.join(data, "threads.json"), JSON.stringify([thread]));
 fs.writeFileSync(path.join(data, "commands.json"), "{}");
+const seededHistory = [
+  {
+    type: "assistant",
+    message: {
+      content: [
+        {
+          type: "text",
+          text: "I will check the current Codex usage documentation and report the limits.",
+        },
+        {
+          type: "tool_use",
+          id: "outer-agent-565",
+          name: "Agent",
+          input: { description: "Review documentation", prompt: "Check limits." },
+        },
+      ],
+    },
+  },
+  {
+    type: "tool_update",
+    tool_use_id: "outer-agent-565",
+    name: "Agent",
+    input: {
+      description: "/root/docs",
+      prompt: "Check the current Codex usage documentation and report the limits.",
+    },
+  },
+  {
+    type: "assistant",
+    parent_tool_use_id: "outer-agent-565",
+    message: {
+      content: [
+        {
+          type: "thinking",
+          thinking: "Need inspect nested agent details and summarize evidence carefully.",
+        },
+      ],
+    },
+  },
+  {
+    type: "assistant",
+    parent_tool_use_id: "outer-agent-565",
+    message: {
+      content: [
+        {
+          type: "tool_use",
+          id: "nested-agent-565",
+          name: "Agent",
+          input: {
+            description: "Review usage documentation",
+            prompt: "Find plan limits in the docs.",
+          },
+        },
+      ],
+    },
+  },
+  {
+    type: "tool_update",
+    tool_use_id: "nested-agent-565",
+    name: "Agent",
+    input: { description: "Review usage documentation", prompt: "Find plan limits in the docs." },
+  },
+  {
+    type: "assistant",
+    parent_tool_use_id: "nested-agent-565",
+    message: { content: [{ type: "text", text: "Nested review complete." }] },
+  },
+];
+fs.writeFileSync(
+  path.join(data, "logs", `${thread.id}.jsonl`),
+  `${seededHistory.map((event) => JSON.stringify(event)).join("\n")}\n`,
+);
 process.env.AGENT_CONSOLE_DATA = data;
 const { makeToken } = await import("../server/auth.ts");
 const session = makeToken();
@@ -110,11 +190,51 @@ const assertSettled = async (page: Page, label: string) => {
   assert.equal(await page.locator("details.msg.think .think-body").textContent(), MOCK_THINKING);
 };
 
+const assertSeededCodex = async (page: Page) => {
+  await page.getByText("/root/docs", { exact: true }).waitFor();
+  await page.waitForFunction(
+    () =>
+      document.querySelector(".sub-prompt pre")?.textContent ===
+      "Check the current Codex usage documentation and report the limits.",
+  );
+  assert.ok(
+    await page.locator(".sub-row.text", { hasText: "Nested review complete." }).count(),
+    "nested activity is retained",
+  );
+  assert.ok(
+    await page.locator(".sub-row.thinking summary", { hasText: "Reasoning" }).count(),
+    "nested reasoning is labeled",
+  );
+
+  await page.locator("#more").click();
+  await page.getByRole("menuitem", { name: "Run details" }).click();
+  await page.locator("#run-details[open]").waitFor();
+  assert.ok(
+    await page.locator("#run-metrics").getByText("123", { exact: false }).count(),
+    "reasoning token count is visible",
+  );
+  await page.locator("#run-details").evaluate((dialog) => (dialog as HTMLDialogElement).close());
+};
+
 let browser: Browser | undefined;
 try {
   await waitForServer();
   browser = await chromium.launch();
   const mobile = await openPage(browser, 390, 844);
+  await assertSeededCodex(mobile);
+  assert.ok(
+    await noOverflow(mobile),
+    "no horizontal overflow for seeded Codex activity at 390x844",
+  );
+  await mobile.reload();
+  await mobile.waitForFunction(
+    () => document.querySelector(".sub-prompt pre")?.textContent?.length,
+  );
+  await assertSeededCodex(mobile);
+  assert.ok(
+    await noOverflow(mobile),
+    "no horizontal overflow after seeded Codex reload at 390x844",
+  );
   await send(mobile, "think: plan it");
   await mobile.waitForSelector(".msg.think.live[open] .think-body");
   await mobile.waitForFunction(() => {
