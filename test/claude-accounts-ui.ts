@@ -27,7 +27,7 @@ const thread = (id: string, title: string, claudeAccount?: string) => ({
   id,
   title,
   provider: "claude",
-  model: "sonnet",
+  model: "fable",
   mode: "acceptEdits",
   cwd: path.join(home, "repos"),
   status: "idle",
@@ -65,14 +65,44 @@ const server = spawn(process.execPath, ["server/index.ts"], {
 });
 let errors = "";
 server.stderr?.on("data", (chunk) => (errors += chunk.toString()));
+function catalogFixture(provider: any) {
+  if (provider.id !== "claude") return provider;
+  const accounts = provider.accounts.map((account: any) => {
+    const sunny = account.id === "sunny";
+    const fable = sunny ? "claude-fable-5-1[1m]" : "fable";
+    const detail = {
+      label: sunny ? "Fable 5.1" : "Fable 5.2",
+      description: "Account catalog fixture",
+      efforts: sunny ? ["low", "high"] : ["medium", "max"],
+    };
+    return {
+      ...account,
+      models: ["opus", fable],
+      modelDetails: {
+        opus: { label: "Opus 5.6", efforts: ["medium"] },
+        [fable]: detail,
+        fable: detail,
+      },
+      defaultModel: "opus",
+    };
+  });
+  return { ...provider, ...accounts[0], id: "claude", label: provider.label, accounts };
+}
 async function fixtureUsage(page: Page) {
   let client: any;
+  let providers: any[];
+  const modelChanges: any[] = [];
   await page.routeWebSocket(/\/ws$/, (socket) => {
     client = socket;
     const upstream = socket.connectToServer();
-    socket.onMessage((message) => upstream.send(message));
+    socket.onMessage((raw) => {
+      const message = JSON.parse(String(raw));
+      if (message.t === "update" && message.model) modelChanges.push(message);
+      else upstream.send(raw);
+    });
     upstream.onMessage((raw) => {
       const message = JSON.parse(String(raw));
+      if (message.providers) providers = message.providers = message.providers.map(catalogFixture);
       if (message.t === "hello")
         message.usage = {
           claude: {
@@ -92,7 +122,13 @@ async function fixtureUsage(page: Page) {
       socket.send(JSON.stringify(message));
     });
   });
-  return (message: unknown) => client.send(JSON.stringify(message));
+  return Object.assign(
+    (message: any) =>
+      client.send(
+        JSON.stringify(message.t === "providers" ? { t: "providers", providers } : message),
+      ),
+    { modelChanges },
+  );
 }
 let browser: Browser;
 const out = process.env.OUT || path.join(scratch, "screenshots");
@@ -120,6 +156,7 @@ try {
       },
     ]);
     const page = await context.newPage();
+    page.setDefaultTimeout(5000);
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     const pushUsage = await fixtureUsage(page);
@@ -128,6 +165,28 @@ try {
       () => document.getElementById("ttl")?.textContent === "Legacy Sunny",
     );
     assert.match(await page.locator("#thread-account").innerText(), /Sunny/);
+    assert.match(await page.locator("#model").innerText(), /Fable 5.1/);
+    await page.locator("#model").click();
+    const fableOption = page.getByRole("option", { name: /Fable 5.1/ });
+    await fableOption.waitFor();
+    assert.equal(await page.getByRole("option", { name: /Fable 5.2/ }).count(), 0);
+    await page.getByRole("option", { name: /Opus 5.6/ }).click();
+    await page.locator("#model").click();
+    await page.getByRole("option", { name: /Fable 5.1/ }).click();
+    assert.equal(
+      pushUsage.modelChanges.at(-1)?.model,
+      "claude-fable-5-1[1m]",
+      "Picker submits the exact native model value.",
+    );
+    pushUsage({ t: "providers" });
+    await page.waitForFunction(() =>
+      document.getElementById("model")?.textContent?.includes("Fable 5.1"),
+    );
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(data, "threads.json"), "utf8"))[0].model,
+      "fable",
+      "Catalog rendering preserves stored aliases.",
+    );
     if (name === "phone") await page.locator("#menu").click();
     const selector = page.locator("#usage-provider");
     await selector.waitFor();
@@ -213,6 +272,22 @@ try {
     assert.match(await page.locator("#d-account").innerText(), /Sunny/);
     await page.locator("#d-account").click();
     await page.getByRole("option", { name: /Nefro/ }).click();
+    await page.locator("#d-model").click();
+    await page.getByRole("option", { name: /Fable 5.2/ }).click();
+    await page.locator("#d-effort").click();
+    assert.equal(await page.getByRole("option", { name: /Effort · Max/ }).count(), 1);
+    assert.equal(await page.getByRole("option", { name: /Effort · High/ }).count(), 0);
+    await page.keyboard.press("Escape");
+    await page.locator("#d-account").click();
+    await page.getByRole("option", { name: /Sunny/ }).click();
+    await page.locator("#d-model").click();
+    await page.getByRole("option", { name: /Fable 5.1/ }).click();
+    await page.locator("#d-effort").click();
+    assert.equal(await page.getByRole("option", { name: /Effort · High/ }).count(), 1);
+    assert.equal(await page.getByRole("option", { name: /Effort · Max/ }).count(), 0);
+    await page.keyboard.press("Escape");
+    await page.locator("#d-account").click();
+    await page.getByRole("option", { name: /Nefro/ }).click();
     assert.equal(await page.locator("#d-ok").isDisabled(), true);
     assert.equal(
       await page.locator("#d-account-note").isVisible(),
@@ -252,6 +327,20 @@ try {
       /Sunny/,
       "Each new thread defaults to Sunny.",
     );
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.locator("#more").click();
+    await page.getByRole("menuitem", { name: /Fork…/ }).click();
+    await page.locator("#dlg").waitFor({ state: "visible" });
+    assert.match(await page.locator("#d-model").innerText(), /Fable 5.1/);
+    await page.locator("#d-account").click();
+    await page
+      .getByRole("option", { name: /Nefro/ })
+      .evaluate((option: HTMLElement) => option.click());
+    await page.locator("#d-model").click();
+    assert.equal(await page.getByRole("option", { name: /Fable 5.2/ }).count(), 1);
+    assert.equal(await page.getByRole("option", { name: /Fable 5.1/ }).count(), 0);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
     assert.deepEqual(pageErrors, []);
     await context.close();
   }

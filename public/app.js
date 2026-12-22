@@ -475,11 +475,11 @@ function onProvidersMessage(message) {
   state.providers = new Map(message.providers.map((provider) => [provider.id, provider]));
   menus.model.provider = null;
   menus.dProv.setItems(providerMenuItems(message.providers), menus.dProv.value);
-  const provider = prov(menus.dProv.value);
+  const provider = accountProvider(menus.dProv.value, menus.dAccount.value);
   if (provider) {
     menus.dModel.setItems(
       modelItems(provider.models, provider),
-      menus.dModel.value || provider.defaultModel,
+      catalogModel(provider, menus.dModel.value || provider.defaultModel),
     );
     fillEffort(menus.dEffort, provider, menus.dModel.value, menus.dEffort.value);
   }
@@ -810,7 +810,7 @@ function fillEffort(menu, p, model, value = "default") {
   );
 }
 function dialogEffort(model = menus.dModel.value, id = menus.dProv.value) {
-  const p = prov(id);
+  const p = accountProvider(id, menus.dAccount.value);
   $("effort-field").hidden = !p?.modelDetails;
   const want = p?.defaultEffort;
   fillEffort(
@@ -821,6 +821,35 @@ function dialogEffort(model = menus.dModel.value, id = menus.dProv.value) {
   );
 }
 const prov = (id) => state.providers.get(id);
+function accountProvider(id, account = "sunny") {
+  const provider = prov(id);
+  const catalog =
+    id === "claude" ? provider?.accounts?.find((entry) => entry.id === account) : null;
+  return catalog?.models
+    ? {
+        ...provider,
+        models: catalog.models,
+        modelDetails: catalog.modelDetails,
+        defaultModel: catalog.defaultModel,
+      }
+    : provider;
+}
+function catalogModel(provider, model) {
+  if (provider.models.includes(model)) return model;
+  const detail = provider.modelDetails?.[model];
+  return (
+    provider.models.find(
+      (native) => detail && provider.modelDetails?.[native]?.label === detail.label,
+    ) || model
+  );
+}
+function syncDialogModels(model, effort = "default") {
+  const provider = accountProvider(menus.dProv.value, menus.dAccount.value);
+  if (!provider) return;
+  const selected = catalogModel(provider, model || provider.defaultModel);
+  menus.dModel.setItems(modelItems(provider.models, provider), selected);
+  fillEffort(menus.dEffort, provider, selected, effort);
+}
 const provLabel = (id) => prov(id)?.label || id || "";
 const claudeAccounts = () =>
   prov("claude")?.accounts || [{ id: "sunny", label: "Sunny", ready: !!prov("claude")?.ok }];
@@ -898,6 +927,7 @@ async function finishSignIn() {
     state.providers = new Map(providers.map((p) => [p.id, p]));
     signingIn = null;
     menus.dAccount.setItems(accountItems(), account);
+    syncDialogModels();
     syncDialogAccount();
   } catch (e) {
     note.textContent = e.message;
@@ -918,6 +948,7 @@ function signInButton(account) {
     menus.dProv.setValue("claude");
     fillDialog("claude");
     menus.dAccount.setItems(accountItems(), account);
+    syncDialogModels();
     syncDialogAccount();
   };
   return btn;
@@ -931,7 +962,8 @@ $("d-code").onkeydown = (e) => {
 // Auto: Sonnet or Sol at medium effort, on whichever five-hour window would otherwise leave the most allowance unused.
 const autoUsable = (r) =>
   !!prov(r.provider)?.ok &&
-  prov(r.provider).models?.includes(r.model) &&
+  (accountProvider(r.provider, r.account)?.models?.includes(r.model) ||
+    !!accountProvider(r.provider, r.account)?.modelDetails?.[r.model]) &&
   (!r.account || !!claudeAccount(r.account).ready);
 const autoName = (r) =>
   r.provider === "claude" ? `Claude · ${claudeAccount(r.account).label}` : provLabel(r.provider);
@@ -977,7 +1009,7 @@ $("d-auto").onclick = () => {
   menus.dProv.setValue(r.provider);
   fillDialog(r.provider);
   if (r.account) menus.dAccount.setValue(r.account);
-  menus.dModel.setValue(r.model);
+  syncDialogModels(r.model);
   dialogEffort(r.model, r.provider);
   menus.dEffort.setValue(r.effort);
   syncDialogAccount();
@@ -986,7 +1018,7 @@ $("d-auto").onclick = () => {
   if (!$("d-auto-panel").hidden) renderAutoPanel();
 };
 function fillDialog(id) {
-  const p = prov(id);
+  const p = accountProvider(id, menus.dAccount.value);
   if (!p) return;
   menus.dModel.setItems(modelItems(p.models, p), p.defaultModel);
   dialogEffort(p.defaultModel, id);
@@ -1008,6 +1040,12 @@ const modeItems = (modes) =>
 
 function chipTrigger(kind) {
   return (it, b) => {
+    if (!it && kind === "model" && cur()) {
+      const thread = cur();
+      it =
+        accountProvider(thread.provider, thread.claudeAccount)?.modelDetails?.[thread.model] ||
+        modelMeta(thread.model);
+    }
     const kids = [];
     if (kind === "mode" && it?.icon) kids.push(icon(it.icon));
     kids.push(el("span", "chip-label", it?.label ?? ""));
@@ -1203,7 +1241,7 @@ function economyThreadAction(id, thread) {
     toast("Apply economy settings when this turn finishes.");
     return;
   }
-  const provider = state.providers.get(thread.provider);
+  const provider = accountProvider(thread.provider, thread.claudeAccount);
   const efforts = provider?.modelDetails?.[thread.model]?.efforts || [];
   const effort = ["medium", "low"].find((level) => efforts.includes(level)) || "default";
   send({
@@ -1354,7 +1392,12 @@ const menus = {
     label: "Claude account",
     renderTrigger: fieldTrigger,
     value: "sunny",
-    onSelect: () => queueMicrotask(syncDialogAccount),
+    onSelect: () =>
+      queueMicrotask(() => {
+        syncDialogModels();
+        dialogEffort();
+        syncDialogAccount();
+      }),
   }),
   dContext: createMenu({
     trigger: $("d-context"),
@@ -2429,8 +2472,9 @@ function renderHeadTitle(thread) {
   $("cwd").title = thread ? thread.cwd : "";
 }
 function syncHeadModelMenu(thread, provider) {
-  if (provider && menus.model.provider !== thread.provider) {
-    menus.model.provider = thread.provider; // models and modes differ per agent
+  const catalogKey = `${thread.provider}:${thread.claudeAccount || "sunny"}`;
+  if (provider && menus.model.provider !== catalogKey) {
+    menus.model.provider = catalogKey; // models and modes differ per agent
     menus.model.advisorShown = undefined;
     menus.model.setItems(
       withAdvisors(modelItems(provider.models, provider), provider, thread.advisor || "default"),
@@ -2485,9 +2529,9 @@ function diagnosticsTitle(run, thread) {
     : "No run metrics yet.";
 }
 function renderHeadThread(thread) {
-  const provider = prov(thread.provider);
+  const provider = accountProvider(thread.provider, thread.claudeAccount);
   syncHeadModelMenu(thread, provider);
-  menus.model.setValue(thread.model);
+  menus.model.setValue(provider ? catalogModel(provider, thread.model) : thread.model);
   $("effort").hidden = !provider?.modelDetails;
   fillEffort(menus.effort, provider, thread.model, thread.effort || "default");
   menus.effort.setDisabled(thread.status === "running");
@@ -5346,10 +5390,7 @@ function openForkDialog(id) {
   fillDialog(pid);
   if (pid === t.provider) {
     menus.dAccount.setValue(t.claudeAccount || "sunny");
-    if (menus.dModel.items().some((i) => i.value === t.model)) {
-      menus.dModel.setValue(t.model);
-      dialogEffort(t.model, pid);
-    }
+    syncDialogModels(t.model, t.effort || "default");
     if (menus.dEffort.items().some((i) => i.value === t.effort)) menus.dEffort.setValue(t.effort);
     if (menus.dMode.items().some((i) => i.value === t.mode)) menus.dMode.setValue(t.mode);
     $("d-warn").hidden = menus.dMode.value !== "bypassPermissions";
