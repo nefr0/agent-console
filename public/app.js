@@ -79,6 +79,7 @@ const state = {
   stick: true, // the reader is at the bottom of the chat (kept from scroll events, since layout growth fires none)
   subs: new Map(), // tool_use id of a subagent (or nested subagent) -> the <ol> its activity is listed in
   subTools: new Map(), // tool_use id of a call made inside a subagent -> its row
+  pendingToolUpdates: new Map(),
   queues: {},
   features: {}, // thread id -> messages waiting for the running turn to end
   loading: null,
@@ -1860,6 +1861,7 @@ function captureViewSnapshot() {
     doneTasks: state.doneTasks,
     subs: state.subs,
     subTools: state.subTools,
+    pendingToolUpdates: state.pendingToolUpdates,
     live: state.live,
     compact: state.compact,
     start: state.start,
@@ -1875,6 +1877,7 @@ function resetThreadCollections() {
   state.lastTs = null;
   state.subs = new Map();
   state.subTools = new Map();
+  state.pendingToolUpdates = new Map();
   state.doneTasks = null;
   state.live = null;
 }
@@ -1898,6 +1901,7 @@ function showCachedView(id, cached) {
   state.doneTasks = cached.doneTasks;
   state.subs = cached.subs;
   state.subTools = cached.subTools;
+  state.pendingToolUpdates = cached.pendingToolUpdates || new Map();
   state.start = cached.start;
   state.latestStart = cached.latestStart;
   state.end = cached.end;
@@ -2093,6 +2097,7 @@ function resetRefreshState() {
   state.lastTs = null;
   state.subs = new Map();
   state.subTools = new Map();
+  state.pendingToolUpdates = new Map();
   state.doneTasks = null;
 }
 function prepareHistoryHost(refreshing) {
@@ -2495,6 +2500,7 @@ function lastRunFacts(run, thread) {
   const hasTokens = [run.input_tokens, run.cached_input_tokens, run.output_tokens].some(
     (count) => count != null,
   );
+  const hasReasoning = run.reasoning_output_tokens != null;
   return [
     ["Model", run.timing?.model || run.model || thread.model],
     [
@@ -2509,6 +2515,15 @@ function lastRunFacts(run, thread) {
             "Tokens",
             `${run.input_tokens ?? 0} in · ${run.cached_input_tokens ?? 0} from cache · ${run.output_tokens ?? 0} out`,
             "whole turn, not the context size",
+          ],
+        ]
+      : []),
+    ...(hasReasoning
+      ? [
+          [
+            "Reasoning",
+            `${run.reasoning_output_tokens}${run.output_tokens != null ? ` of ${run.output_tokens} output tokens` : ""}`,
+            "subset of output tokens",
           ],
         ]
       : []),
@@ -3791,7 +3806,22 @@ function agentCard(b) {
   body.append(el("div", "now"), log);
   card.append(sum, body);
   state.subs.set(b.id, log);
+  applyAgentInstructions(card, b.input);
   return card;
+}
+function applyAgentInstructions(card, input) {
+  if (!input || !card) return;
+  const body = card.querySelector(":scope > .body");
+  if (!body || typeof input.prompt !== "string") return;
+  let det = body.querySelector(":scope > .sub-prompt");
+  if (!det) {
+    det = el("details", "sub-prompt");
+    const label = el("summary");
+    label.append(icon("chev-right", "chev"), el("span", "", "Instructions"));
+    det.append(label, el("pre"));
+    body.insertBefore(det, body.firstChild);
+  }
+  det.querySelector("pre").textContent = String(input.prompt).slice(0, 4000);
 }
 function subRow(kind) {
   const li = el("li", `sub-row ${kind}`);
@@ -3829,6 +3859,19 @@ function subAssistant(log, blocks) {
       const row = subRow("text");
       row.textContent = block.text;
       log.append(row);
+    } else if (block.type === "thinking" && block.thinking?.trim()) {
+      const prior = log.querySelector(":scope > .sub-row.thinking:last-of-type");
+      if (prior?.dataset.liveThinking === "true") {
+        prior.querySelector(".think-body").textContent = block.thinking;
+        delete prior.dataset.liveThinking;
+      } else {
+        const row = subRow("thinking");
+        row.dataset.liveThinking = "false";
+        const det = el("details");
+        det.append(el("summary", "", "Reasoning"), el("div", "think-body", block.thinking));
+        row.append(det);
+        log.append(row);
+      }
     } else if (block.type === "tool_use") log.append(subToolRow(block));
   }
 }
@@ -3842,9 +3885,24 @@ function subToolResults(blocks) {
   }
 }
 function subEvent(e, live) {
-  if (e.type === "stream_event") return; // partial text of a subagent is not shown live; the finished message is
   const log = state.subs.get(e.parent_tool_use_id);
   if (!log) return;
+  if (e.type === "stream_event") {
+    const delta = e.event?.delta;
+    if (delta?.type !== "thinking_delta" || !delta.thinking) return;
+    let row = log.querySelector(":scope > .sub-row.thinking:last-of-type");
+    if (!row || row.dataset.liveThinking !== "true") {
+      row = subRow("thinking");
+      row.dataset.liveThinking = "true";
+      const det = el("details");
+      det.open = true;
+      det.append(el("summary", "", "Thinking…"), el("div", "think-body"));
+      row.append(det);
+      log.append(row);
+    }
+    row.querySelector(".think-body").textContent += delta.thinking;
+    return;
+  }
   const blocks = e.message?.content ?? [];
   if (e.type === "assistant") subAssistant(log, blocks);
   else if (e.type === "user") subToolResults(blocks);
@@ -4098,6 +4156,11 @@ function onAssistantToolUse(block, event, ctx) {
     if (live) agentEl.startedAt = performance.now();
     else if (typeof event.ts === "number") agentEl.startedTs = event.ts;
     state.cards.set(block.id, agentEl);
+    const update = state.pendingToolUpdates.get(block.id);
+    if (update) {
+      state.pendingToolUpdates.delete(block.id);
+      onToolUpdate(update);
+    }
     push(agentEl, live);
     updateWorking();
     return;
@@ -4218,7 +4281,16 @@ function onSystemEvent(event, ctx) {
 
 function onToolUpdate(event) {
   const card = state.cards.get(event.tool_use_id) ?? state.subTools.get(event.tool_use_id);
-  if (!card) return;
+  if (!card) {
+    if (event.name === "Agent") state.pendingToolUpdates.set(event.tool_use_id, event);
+    return;
+  }
+  if (event.name === "Agent" || card.classList.contains("agent")) {
+    card.querySelector(".name").textContent = toolName(event.name, event.input);
+    card.querySelector(".sum").textContent = summarize(event.name, event.input);
+    applyAgentInstructions(card, event.input);
+    return;
+  }
   card.querySelector(".name").textContent = toolName(event.name, event.input);
   const sumEl = card.querySelector(".sum");
   sumEl.textContent = summarize(event.name, event.input);

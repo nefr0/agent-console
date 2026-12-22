@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { historyWireEvent } from "../server/history-wire.ts";
+import { projectHistoryLine } from "../server/threads.ts";
 
 const events = [
   {
@@ -81,6 +82,20 @@ const events = [
     input: { action: "open_page", ref_id: "https://example.com" },
   },
   { type: "tool_label", tool_use_id: "tool-1", label: "Checking directory" },
+  {
+    type: "tool_update",
+    tool_use_id: "agent-1",
+    name: "Agent",
+    input: { description: "Expanded instructions", prompt: "Do the nested work" },
+  },
+  {
+    type: "stream_event",
+    parent_tool_use_id: "agent-1",
+    event: {
+      type: "content_block_delta",
+      delta: { type: "thinking_delta", thinking: "child thought" },
+    },
+  },
   { type: "console_error", text: "A useful error" },
   { type: "rate_limit_event", rate_limit_info: { ignored: "quota".repeat(1000) } },
   { type: "future_event", useful: "Preserve unknown event" },
@@ -120,10 +135,16 @@ assert.deepEqual(
   },
   "error results keep their short text",
 );
-for (let i = 4; i < 12; i++)
+for (let i = 4; i < 13; i++)
   assert.deepEqual(views[i], original[i], `rendered event ${i} stays intact`);
-assert.deepEqual(views[12], { type: "rate_limit_event" });
 assert.deepEqual(views[13], original[13]);
+assert.deepEqual(views[14], { type: "rate_limit_event" });
+assert.deepEqual(views[15], original[15]);
+assert.deepEqual(projectHistoryLine(1, events[11]), events[11]);
+assert.deepEqual(projectHistoryLine(2, events[1]).message.content[1], {
+  type: "thinking",
+  thinking: "Visible reasoning",
+});
 assert.deepEqual(
   historyWireEvent({
     type: "assistant",
