@@ -656,6 +656,36 @@
           "status": "added"
         }
       ]
+    },
+    {
+      "group": "Codex model discovery",
+      "icon": "list",
+      "items": [
+        {
+          "id": "codex-catalog",
+          "label": "Account model catalog",
+          "tech": "codex-models.ts",
+          "desc": "Synchronous picker metadata; bounded startup refresh and periodic updates",
+          "icon": "list",
+          "status": "added"
+        },
+        {
+          "id": "codex-discovery",
+          "label": "Catalog discovery process",
+          "tech": "codex app-server model/list",
+          "desc": "Account-visible models and supported reasoning efforts; process closes after discovery",
+          "icon": "terminal",
+          "status": "added"
+        },
+        {
+          "id": "codex-snapshot",
+          "label": "Console catalog snapshot",
+          "tech": "codex-models.json",
+          "desc": "Public model metadata survives restarts and discovery failures",
+          "icon": "database",
+          "status": "added"
+        }
+      ]
     }
   ],
   "edges": [
@@ -948,6 +978,9 @@
     {"from": "th-mock", "to": "th-stream", "label": "scripted deltas"},
     {"from": "sf-manifest", "to": "sf-sw", "label": "POST multipart", "status": "added"},
     {"from": "sf-sw", "to": "sf-cache", "label": "put files", "status": "added"},
-    {"from": "sf-cache", "to": "sf-app", "label": "read after 303", "status": "added"}
+    {"from": "sf-cache", "to": "sf-app", "label": "read after 303", "status": "added"},
+    {"from": "app", "to": "codex-catalog", "label": "provider labels and effort choices", "status": "added"},
+    {"from": "codex-catalog", "to": "codex-discovery", "label": "initialize and paginated model/list", "status": "added"},
+    {"from": "codex-catalog", "to": "codex-snapshot", "label": "save catalog; restore fallback", "status": "added"}
   ]
 }
