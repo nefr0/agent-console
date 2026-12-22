@@ -1014,6 +1014,6 @@
     {"from": "codex-catalog", "to": "codex-snapshot", "label": "save catalog; restore fallback", "status": "added"},
     {"from": "app", "to": "claude-catalog", "label": "selected account model metadata", "status": "added"},
     {"from": "claude-catalog", "to": "claude-discovery", "label": "initialize per ready account", "status": "added"},
-    {"from": "claude-catalog", "to": "claude-snapshot", "label": "save catalog; restore own fallback", "status": "added"}
+    {"from": "claude-catalog", "to": "claude-snapshot", "label": "account fallback", "status": "added"}
   ]
 }
