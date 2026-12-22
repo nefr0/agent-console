@@ -21,6 +21,29 @@ export function codexTokenEvent(row: any) {
     ...(p.rate_limits ? { rateLimits: p.rate_limits } : {}),
   };
 }
+
+export interface CodexSpawnPrompt {
+  callId: string;
+  prompt: string;
+}
+
+function spawnPrompt(row: any): CodexSpawnPrompt | undefined {
+  const payload = row?.type === "response_item" ? row.payload : undefined;
+  if (payload?.type === "function_call" && payload.name === "spawn_agent") {
+    let args: any;
+    try {
+      args = JSON.parse(payload.arguments || "{}");
+    } catch {
+      return undefined;
+    }
+    if (typeof payload.call_id !== "string" || typeof args?.message !== "string") return undefined;
+    return {
+      callId: payload.call_id,
+      prompt: args.message,
+    };
+  }
+  return undefined;
+}
 // One directory walk serves every thread looking up its session at once (boot restores them all); misses retry after 2 s.
 let listing: { at: number; root: string; files: string[] } | undefined;
 function sessionFile(root: string, session: string) {
@@ -43,16 +66,20 @@ export class CodexTelemetry {
     this.session = privateSession;
   }
   private session: string;
+  setFile(file: string): void {
+    this.file = file;
+  }
+  setSession(session: string): void {
+    this.session = session;
+  }
+  private resolveFile(): void {
+    if (this.file || !/^[\w-]+$/.test(this.session) || Date.now() - this.searched <= 2000) return;
+    this.searched = Date.now();
+    const root = path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "sessions");
+    this.file = sessionFile(root, this.session);
+  }
   read() {
-    if (!/^[\w-]+$/.test(this.session)) return [];
-    if (!this.file && Date.now() - this.searched > 2000) {
-      this.searched = Date.now();
-      const root = path.join(
-        process.env.CODEX_HOME || path.join(os.homedir(), ".codex"),
-        "sessions",
-      );
-      this.file = sessionFile(root, this.session);
-    }
+    this.resolveFile();
     if (!this.file) return [];
     const stat = fs.statSync(this.file, { throwIfNoEntry: false });
     if (!stat || stat.size === this.offset) return [];
@@ -83,5 +110,36 @@ export class CodexTelemetry {
         return [];
       }
     });
+  }
+
+  readSpawnPrompts(): CodexSpawnPrompt[] {
+    this.resolveFile();
+    if (!this.file) return [];
+    try {
+      const stat = fs.statSync(this.file, { throwIfNoEntry: false });
+      if (!stat) return [];
+      const start = Math.max(0, stat.size - 512 * 1024);
+      const buffer = Buffer.alloc(stat.size - start);
+      const fd = fs.openSync(this.file, "r");
+      try {
+        fs.readSync(fd, buffer, 0, buffer.length, start);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const body = (start ? buffer.subarray(buffer.indexOf(10) + 1) : buffer).toString();
+      const records = body.split("\n").flatMap((line) => {
+        try {
+          const prompt = spawnPrompt(JSON.parse(line));
+          return prompt ? [prompt] : [];
+        } catch {
+          return [];
+        }
+      });
+      const calls = new Map<string, CodexSpawnPrompt>();
+      for (const record of records) calls.set(record.callId, record);
+      return [...calls.values()];
+    } catch {
+      return [];
+    }
   }
 }

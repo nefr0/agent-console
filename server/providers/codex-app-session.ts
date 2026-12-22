@@ -7,6 +7,7 @@ import { codexQuestion } from "./codex-app-questions.ts";
 import { CodexRpc } from "./codex-app-rpc.ts";
 import { SubagentTracker } from "./codex-app-subagents.ts";
 import { codexRouting } from "./codex-routing.ts";
+import { CodexTelemetry } from "./codex-telemetry.ts";
 import { consoleCodexMcpArgs } from "./console-mcp.mjs";
 import { childEnv } from "./env.ts";
 import { type Proc, parseJson, spawnLines } from "./proc.ts";
@@ -33,6 +34,8 @@ const NOTIFICATION_HANDLERS = new Map<string, NotificationHandler>([
   ["turn/started", (session, params) => session.turnStarted(params)],
   ["turn/completed", (session, params) => session.turnCompleted(params)],
   ["item/started", (session, params) => session.itemEvent(params, false)],
+  ["item/updated", (session, params) => session.itemEvent(params, false)],
+  ["item/reasoning/summaryTextDelta", (session, params) => session.reasoningDelta(params)],
   ["item/completed", (session, params) => session.itemEvent(params, true)],
   ["thread/tokenUsage/updated", (session, params) => session.tokenUsageUpdated(params)],
   ["account/rateLimits/updated", (session, params) => session.rateLimitsUpdated(params)],
@@ -106,6 +109,7 @@ export class CodexAppSession {
   readonly translate: (row: any) => void;
   readonly rpc: CodexRpc;
   readonly subagents: SubagentTracker;
+  readonly telemetry = new CodexTelemetry("");
   threadId: string | undefined;
   active: string | undefined;
   operation: "turn" | "compact" | undefined;
@@ -113,6 +117,9 @@ export class CodexAppSession {
   compactTimer: NodeJS.Timeout | undefined;
   total: any;
   baseline: any;
+  private readonly reasoning = new Map<string, { index: number; streamed: boolean }>();
+  private reasoningIndex = 0;
+  private readonly reasoningText = new Map<string, string>();
   readonly asks = new Map<string, PendingAsk>(); // pending questions by canonical id
   // App-server request ids restart with each child process. History persists
   // across those restarts, so canonical ids also need a process-specific prefix.
@@ -215,6 +222,8 @@ export class CodexAppSession {
       threadParams(this.spec, this.threadId, brain),
     );
     this.threadId = result.thread.id;
+    if (typeof result.thread.path === "string") this.telemetry.setFile(result.thread.path);
+    else this.telemetry.setSession(this.threadId);
     this.translate({
       type: "thread.started",
       thread_id: this.threadId,
@@ -298,6 +307,19 @@ export class CodexAppSession {
     this.subagents.noteParentActivity(item.type);
     if (item.type === "subAgentActivity") {
       this.subagents.onActivity(item, done, Boolean(this.operation));
+      if (item.kind === "started" && typeof item.prompt !== "string")
+        this.resolveSpawnPrompt(item, 0);
+      return;
+    }
+    if (item.type === "collabAgentToolCall") {
+      const prompt = item.prompt;
+      if (item.tool === "spawnAgent" && typeof prompt === "string")
+        for (const threadId of item.receiverThreadIds || [])
+          this.subagents.rememberPrompt(item.id, prompt, threadId, false);
+      return;
+    }
+    if (item.type === "reasoning") {
+      this.reasoningEvent(item, done);
       return;
     }
     if (item.type === "contextCompaction" && done) {
@@ -312,6 +334,72 @@ export class CodexAppSession {
         type: "assistant",
         message: { content: [{ type: "text", text: item.text }] },
       });
+  }
+
+  private resolveSpawnPrompt(item: any, attempt: number): void {
+    const call = this.telemetry
+      .readSpawnPrompts()
+      .find((record) => record.callId === item.id && record.prompt);
+    if (call) {
+      this.subagents.rememberPrompt(item.id, call.prompt, item.agentThreadId);
+      return;
+    }
+    if (attempt < 10) {
+      const retry = setTimeout(() => this.resolveSpawnPrompt(item, attempt + 1), 200);
+      retry.unref();
+    }
+  }
+
+  private reasoningEvent(item: any, done: boolean): void {
+    if (typeof item.id !== "string") return;
+    const state = this.reasoning.get(item.id) || { index: this.reasoningIndex++, streamed: false };
+    const delta = item.summaryTextDelta ?? item.summary_text_delta;
+    if (typeof delta === "string" && delta) {
+      state.streamed = true;
+      this.ctx.event({
+        type: "stream_event",
+        event: {
+          type: "content_block_delta",
+          index: state.index,
+          delta: { type: "thinking_delta", thinking: delta },
+        },
+      });
+    }
+    if (done) this.reasoning.delete(item.id);
+    else this.reasoning.set(item.id, state);
+    if (done) {
+      const text = this.reasoningText.get(item.id);
+      const row = adaptItem(
+        text && (!Array.isArray(item.summary) || !item.summary.length)
+          ? { ...item, summary: [text] }
+          : item,
+        true,
+      );
+      if (row) this.translate(row);
+      this.reasoningText.delete(item.id);
+    }
+  }
+
+  reasoningDelta(params: any): void {
+    if (typeof params.itemId !== "string" || typeof params.delta !== "string") return;
+    this.reasoningText.set(
+      params.itemId,
+      `${this.reasoningText.get(params.itemId) || ""}${params.delta}`,
+    );
+    const state = this.reasoning.get(params.itemId) || {
+      index: this.reasoningIndex++,
+      streamed: false,
+    };
+    state.streamed = true;
+    this.reasoning.set(params.itemId, state);
+    this.ctx.event({
+      type: "stream_event",
+      event: {
+        type: "content_block_delta",
+        index: state.index,
+        delta: { type: "thinking_delta", thinking: params.delta },
+      },
+    });
   }
 
   tokenUsageUpdated(params: any): void {
@@ -380,6 +468,7 @@ export class CodexAppSession {
         this.rpc.request("turn/start", {
           threadId: this.threadId,
           input: turnInput(text, images),
+          summary: "auto",
           ...(hasEffort(this.spec) ? { effort: this.spec.effort } : {}),
         }),
       )
