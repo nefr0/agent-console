@@ -3794,13 +3794,6 @@ function agentCard(b) {
     icon("chev-right", "chev"),
   );
   const body = el("div", "body");
-  if (b.input?.prompt) {
-    const det = el("details", "sub-prompt");
-    const label = el("summary");
-    label.append(icon("chev-right", "chev"), el("span", "", "Instructions"));
-    det.append(label, el("pre", "", String(b.input.prompt).slice(0, 4000)));
-    body.append(det);
-  }
   const log = el("ol", "sub-log");
   log.setAttribute("aria-label", "Subagent activity");
   body.append(el("div", "now"), log);
@@ -3821,7 +3814,7 @@ function applyAgentInstructions(card, input) {
     det.append(label, el("pre"));
     body.insertBefore(det, body.firstChild);
   }
-  det.querySelector("pre").textContent = String(input.prompt).slice(0, 4000);
+  det.querySelector("pre").textContent = String(input.prompt);
 }
 function subRow(kind) {
   const li = el("li", `sub-row ${kind}`);
@@ -3863,6 +3856,7 @@ function subAssistant(log, blocks) {
       const prior = log.querySelector(":scope > .sub-row.thinking:last-of-type");
       if (prior?.dataset.liveThinking === "true") {
         prior.querySelector(".think-body").textContent = block.thinking;
+        prior.querySelector("summary").textContent = "Reasoning";
         delete prior.dataset.liveThinking;
       } else {
         const row = subRow("thinking");
@@ -4287,7 +4281,8 @@ function onToolUpdate(event) {
   }
   if (event.name === "Agent" || card.classList.contains("agent")) {
     card.querySelector(".name").textContent = toolName(event.name, event.input);
-    card.querySelector(".sum").textContent = summarize(event.name, event.input);
+    const description = event.input?.description;
+    if (description) card.querySelector(".sum").textContent = description;
     applyAgentInstructions(card, event.input);
     return;
   }
