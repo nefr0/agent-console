@@ -1,5 +1,5 @@
 import { codexTranslator } from "./codex.ts";
-import { adaptItem } from "./codex-app-items.ts";
+import { adaptItem, SummaryAccumulator } from "./codex-app-items.ts";
 import type { AgentCtx } from "./types.ts";
 
 interface ChildAgent {
@@ -7,10 +7,12 @@ interface ChildAgent {
   call: string;
   text: string;
   translate: (row: any) => void;
+  emit: (event: any) => void;
   done?: boolean;
   failed?: string;
   prompt?: string;
   promptSent?: boolean;
+  summaries: SummaryAccumulator;
 }
 
 const PARENT_ACTIVITY_TYPES = ["agentMessage", "reasoning", "commandExecution", "mcpToolCall"];
@@ -69,6 +71,8 @@ export class SubagentTracker {
       typeof params.item.text === "string"
     )
       child.text = params.item.text;
+    if (!child.done && method === "item/reasoning/summaryTextDelta")
+      forwardChildSummary(child, params);
     // Child output reaches the parent card through the child's own translator, tagged with the spawning call. Turn lifecycle is never fed to it.
     if (!child.done && (method === "item/started" || method === "item/completed"))
       forwardChildItem(child, params.item || {}, method === "item/completed");
@@ -76,6 +80,7 @@ export class SubagentTracker {
     if (!child.done && failure) {
       child.done = true;
       child.failed = failure.slice(0, 300);
+      child.summaries.clear();
       this.ctx.event({
         type: "system",
         subtype: "task_notification",
@@ -133,7 +138,9 @@ export class SubagentTracker {
       text: "",
       prompt,
       promptSent: typeof prompt === "string",
+      summaries: new SummaryAccumulator(),
       translate: codexTranslator((event) => ctx.event({ ...event, parent_tool_use_id: item.id })),
+      emit: (event) => ctx.event({ ...event, parent_tool_use_id: item.id }),
     });
     ctx.event({
       type: "assistant",
@@ -210,9 +217,22 @@ export class SubagentTracker {
 }
 
 function forwardChildItem(child: ChildAgent, item: any, done: boolean): void {
-  const row = adaptItem(item, done);
+  const row = adaptItem(done ? child.summaries.complete(item) : item, done);
   if (row)
     child.translate(
       row.item?.questions ? { ...row, item: { ...row.item, questions: undefined } } : row,
     ); // a child cannot raise a console question card
+}
+
+function forwardChildSummary(child: ChildAgent, params: any): void {
+  const delta = child.summaries.append(params);
+  if (!delta) return;
+  child.emit({
+    type: "stream_event",
+    event: {
+      type: "content_block_delta",
+      index: delta.summaryIndex,
+      delta: { type: "thinking_delta", thinking: delta.delta },
+    },
+  });
 }

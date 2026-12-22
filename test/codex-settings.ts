@@ -12,8 +12,8 @@ try {
     `#!${process.execPath}
 let buffer='',thread,seq=0,steered='',current,waiting=false;const requests=[];
 const send=x=>console.log(JSON.stringify(x));const note=(method,params)=>send({method,params:{threadId:thread,...params}});
-function finish(){note('item/completed',{item:{id:'answer'+seq,type:'agentMessage',text:JSON.stringify({requests,args:process.argv.slice(2),steered,privacy:process.env.HEADROOM_BEACON})}});note('turn/completed',{turn:{id:current,status:'completed'}});}
-process.stdin.on('data',b=>{buffer+=b;let i;while((i=buffer.indexOf('\\n'))>=0){let m=JSON.parse(buffer.slice(0,i));buffer=buffer.slice(i+1);requests.push(m);if(m.method==='initialize')send({id:m.id,result:{}});if(m.method==='thread/start'||m.method==='thread/resume'){thread=m.params.threadId||'new-session';send({id:m.id,result:{thread:{id:thread}}});}if(m.method==='turn/start'){current='turn'+(++seq);waiting=m.params.input[0].text==='wait';send({id:m.id,result:{turn:{id:current}}});note('turn/started',{turn:{id:current}});note('item/started',{item:{id:'cmd'+seq,type:'commandExecution',command:'echo fixture'}});note('item/completed',{item:{id:'cmd'+seq,type:'commandExecution',command:'echo fixture',aggregatedOutput:'fixture',exitCode:0,status:'completed'}});const last={totalTokens:120,inputTokens:100,cachedInputTokens:50,outputTokens:20};note('thread/tokenUsage/updated',{tokenUsage:{last,total:Object.fromEntries(Object.entries(last).map(([k,v])=>[k,v*seq])),modelContextWindow:1000}});if(!waiting)setTimeout(finish,30);}if(m.method==='turn/steer'){if(m.params.input[0].text==='reject'){send({id:m.id,error:{message:'Steer rejected by fixture'}});continue;}if(m.params.expectedTurnId!==current){send({id:m.id,error:{message:'Wrong turn'}});continue;}steered=m.params.input[0].text;send({id:m.id,result:{turnId:current}});setTimeout(finish,30);}if(m.method==='thread/compact/start'){send({id:m.id,result:{}});note('item/completed',{item:{type:'contextCompaction',id:'compact'}});note('turn/completed',{turn:{status:'completed'}});}}});
+function finish(){note('item/completed',{item:{id:'reason'+seq,type:'reasoning',summary:[],content:'RAW_SUMMARY_SENTINEL'}});note('item/completed',{item:{id:'answer'+seq,type:'agentMessage',text:JSON.stringify({requests,args:process.argv.slice(2),steered,privacy:process.env.HEADROOM_BEACON})}});note('turn/completed',{turn:{id:current,status:'completed'}});}
+process.stdin.on('data',b=>{buffer+=b;let i;while((i=buffer.indexOf('\\n'))>=0){let m=JSON.parse(buffer.slice(0,i));buffer=buffer.slice(i+1);requests.push(m);if(m.method==='initialize')send({id:m.id,result:{}});if(m.method==='thread/start'||m.method==='thread/resume'){thread=m.params.threadId||'new-session';send({id:m.id,result:{thread:{id:thread}}});}if(m.method==='turn/start'){current='turn'+(++seq);waiting=m.params.input[0].text==='wait';send({id:m.id,result:{turn:{id:current}}});note('turn/started',{turn:{id:current}});note('item/started',{item:{id:'cmd'+seq,type:'commandExecution',command:'echo fixture'}});note('item/completed',{item:{id:'cmd'+seq,type:'commandExecution',command:'echo fixture',aggregatedOutput:'fixture',exitCode:0,status:'completed'}});note('item/reasoning/summaryTextDelta',{itemId:'reason'+seq,summaryIndex:0,delta:'summary:auto'});const last={totalTokens:120,inputTokens:100,cachedInputTokens:50,outputTokens:20};note('thread/tokenUsage/updated',{tokenUsage:{last,total:Object.fromEntries(Object.entries(last).map(([k,v])=>[k,v*seq])),modelContextWindow:1000}});if(!waiting)setTimeout(finish,30);}if(m.method==='turn/steer'){if(m.params.input[0].text==='reject'){send({id:m.id,error:{message:'Steer rejected by fixture'}});continue;}if(m.params.expectedTurnId!==current){send({id:m.id,error:{message:'Wrong turn'}});continue;}steered=m.params.input[0].text;send({id:m.id,result:{turnId:current}});setTimeout(finish,30);}if(m.method==='thread/compact/start'){send({id:m.id,result:{}});note('item/completed',{item:{type:'contextCompaction',id:'compact'}});note('turn/completed',{turn:{status:'completed'}});}}});
 `,
     { mode: 0o700 },
   );
@@ -52,6 +52,17 @@ process.stdin.on('data',b=>{buffer+=b;let i;while((i=buffer.indexOf('\\n'))>=0){
         (e) => e.type === "assistant" && e.message.content[0].type === "text",
       );
       const { requests, args, privacy } = JSON.parse(answer.message.content[0].text);
+      assert.equal(
+        r.events.filter((e) => e.type === "stream_event" && e.event?.delta?.type === "thinking_delta")
+          .length,
+        1,
+      );
+      assert.ok(
+        r.events.some(
+          (e) => e.type === "assistant" && e.message.content[0].thinking === "summary:auto",
+        ),
+      );
+      assert.equal(JSON.stringify(r.events).includes("RAW_SUMMARY_SENTINEL"), false);
       assert.equal(args[0], "app-server");
       assert.equal(privacy, "off");
       const thread = requests.find((m: any) => m.method.startsWith("thread/"));
