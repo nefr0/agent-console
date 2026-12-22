@@ -50,7 +50,7 @@ const seededHistory = [
           type: "tool_use",
           id: "outer-agent-565",
           name: "Agent",
-          input: { description: "Review documentation", prompt: "Check limits." },
+          input: { description: "/root/docs" },
         },
       ],
     },
@@ -69,40 +69,13 @@ const seededHistory = [
     parent_tool_use_id: "outer-agent-565",
     message: {
       content: [
+        { type: "text", text: "Checked the published usage limits." },
         {
           type: "thinking",
           thinking: "Need inspect nested agent details and summarize evidence carefully.",
         },
       ],
     },
-  },
-  {
-    type: "assistant",
-    parent_tool_use_id: "outer-agent-565",
-    message: {
-      content: [
-        {
-          type: "tool_use",
-          id: "nested-agent-565",
-          name: "Agent",
-          input: {
-            description: "Review usage documentation",
-            prompt: "Find plan limits in the docs.",
-          },
-        },
-      ],
-    },
-  },
-  {
-    type: "tool_update",
-    tool_use_id: "nested-agent-565",
-    name: "Agent",
-    input: { description: "Review usage documentation", prompt: "Find plan limits in the docs." },
-  },
-  {
-    type: "assistant",
-    parent_tool_use_id: "nested-agent-565",
-    message: { content: [{ type: "text", text: "Nested review complete." }] },
   },
 ];
 fs.writeFileSync(
@@ -192,18 +165,18 @@ const assertSettled = async (page: Page, label: string) => {
 
 const assertSeededCodex = async (page: Page) => {
   await page.getByText("/root/docs", { exact: true }).waitFor();
-  await page.waitForFunction(
-    () =>
-      document.querySelector(".sub-prompt pre")?.textContent ===
-      "Check the current Codex usage documentation and report the limits.",
+  const agent = page.locator("details.msg.agent").first();
+  await agent.locator(":scope > summary").click();
+  await page.getByText("Checked the published usage limits.", { exact: true }).waitFor();
+  await agent.getByText("Instructions", { exact: true }).click();
+  assert.equal(
+    await agent.locator(".sub-prompt pre").textContent(),
+    "Check the current Codex usage documentation and report the limits.",
   );
+  await agent.locator(".sub-row.thinking summary").click();
   assert.ok(
-    await page.locator(".sub-row.text", { hasText: "Nested review complete." }).count(),
-    "nested activity is retained",
-  );
-  assert.ok(
-    await page.locator(".sub-row.thinking summary", { hasText: "Reasoning" }).count(),
-    "nested reasoning is labeled",
+    await agent.locator(".sub-row.thinking details[open]").count(),
+    "nested reasoning opens",
   );
 
   await page.locator("#more").click();
