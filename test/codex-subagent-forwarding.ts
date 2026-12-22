@@ -15,10 +15,14 @@ Object.assign(process.env, {
   AGENT_CONSOLE_HEADROOM: "0",
 });
 fs.mkdirSync(process.env.CODEX_HOME!);
+const spawnLog = path.join(scratch, "spawn.jsonl");
+fs.writeFileSync(spawnLog, "");
 fs.writeFileSync(
   path.join(scratch, "codex"),
   `#!${process.execPath}
 let buffer = '', thread;
+const fs = require('node:fs');
+const spawnLog = ${JSON.stringify(spawnLog)};
 const send = value => console.log(JSON.stringify(value));
 const note = (method, params, id = thread) => send({method, params: {threadId: id, ...params}});
 const later = (ms, fn) => setTimeout(fn, ms);
@@ -29,16 +33,18 @@ process.stdin.on('data', chunk => {
     const message = JSON.parse(buffer.slice(0, index));
     buffer = buffer.slice(index + 1);
     if (message.method === 'initialize') send({id: message.id, result: {}});
-    if (message.method === 'thread/start' || message.method === 'thread/resume') { thread = 'parent'; send({id: message.id, result: {thread: {id: thread}}}); }
+    if (message.method === 'thread/start' || message.method === 'thread/resume') { thread = 'parent'; send({id: message.id, result: {thread: {id: thread, path: spawnLog}}}); }
     if (message.method === 'turn/start') {
       send({id: message.id, result: {turn: {id: 't1'}}});
       note('turn/started', {turn: {id: 't1'}});
       note('item/completed', {item: {id: 'spawn', type: 'subAgentActivity', kind: 'started', agentThreadId: 'kid', agentPath: 'worker'}});
+      later(90, () => fs.appendFileSync(spawnLog, JSON.stringify({type: 'response_item', payload: {type: 'function_call', name: 'spawn_agent', call_id: 'spawn', arguments: JSON.stringify({task_name: 'worker', message: 'delayed prompt'})}}) + '\\n'));
       later(30, () => note('turn/started', {turn: {id: 'k1'}}, 'kid'));
       later(40, () => note('item/completed', {item: {id: 'k-msg', type: 'agentMessage', text: 'Looking at the repo.'}}, 'kid'));
       later(50, () => note('item/started', {item: {id: 'k-cmd', type: 'commandExecution', command: 'ls -la', cwd: '/tmp'}}, 'kid'));
       later(60, () => note('item/completed', {item: {id: 'k-cmd', type: 'commandExecution', command: 'ls -la', cwd: '/tmp', aggregatedOutput: 'total 8', exitCode: 0, status: 'completed'}}, 'kid'));
       later(70, () => note('turn/completed', {turn: {id: 'k1', status: 'completed'}}, 'kid'));
+      later(120, () => note('item/completed', {item: {id: 'spawn', type: 'subAgentActivity', kind: 'completed', agentThreadId: 'kid', agentPath: 'worker'}}));
       later(150, () => note('turn/completed', {turn: {id: 't1', status: 'completed'}}));
     }
   }
@@ -60,7 +66,11 @@ const agent = codex.start(
 try {
   agent.send("go");
   const deadline = Date.now() + 5000;
-  while (!collected.some((e) => e.type === "result") && Date.now() < deadline)
+  while (
+    (!collected.some((e) => e.type === "result") ||
+      !collected.some((e) => e.type === "tool_update" && e.tool_use_id === "spawn")) &&
+    Date.now() < deadline
+  )
     await new Promise((r) => setTimeout(r, 25));
   const child = collected.filter((e) => e.parent_tool_use_id === "spawn");
   const activeTasks = collected.find(
@@ -87,6 +97,17 @@ try {
   assert.ok(
     blocks.some((b) => b.type === "tool_result" && b.content === "total 8"),
     "child tool result is tagged",
+  );
+  assert.deepEqual(
+    collected.find((e) => e.type === "tool_update" && e.tool_use_id === "spawn")?.input,
+    { description: "worker", prompt: "delayed prompt" },
+    "late exact-call telemetry fills the Agent prompt",
+  );
+  assert.ok(
+    collected.some(
+      (e) => e.type === "system" && e.subtype === "task_notification" && e.status === "completed",
+    ),
+    "subagent completion settles its task lifecycle",
   );
   assert.equal(
     collected.filter((e) => e.type === "result").length,

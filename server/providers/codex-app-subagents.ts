@@ -1,5 +1,5 @@
 import { codexTranslator } from "./codex.ts";
-import { adaptItem } from "./codex-app-items.ts";
+import { adaptItem, SummaryAccumulator } from "./codex-app-items.ts";
 import type { AgentCtx } from "./types.ts";
 
 interface ChildAgent {
@@ -7,8 +7,12 @@ interface ChildAgent {
   call: string;
   text: string;
   translate: (row: any) => void;
+  emit: (event: any) => void;
   done?: boolean;
   failed?: string;
+  prompt?: string;
+  promptSent?: boolean;
+  summaries: SummaryAccumulator;
 }
 
 const PARENT_ACTIVITY_TYPES = ["agentMessage", "reasoning", "commandExecution", "mcpToolCall"];
@@ -24,6 +28,7 @@ function childFailure(method: string, params: any): string {
 // Subagents by thread id. Codex does not start a parent turn when one finishes after the parent's turn ended, so we do.
 export class SubagentTracker {
   readonly children = new Map<string, ChildAgent>();
+  private readonly pendingPrompts = new Map<string, { callId: string; prompt: string }>();
   heartbeat = 0; // child progress never reaches ctx.event otherwise; the stale-background sweep needs proof of life
   unseen: string[] = []; // finished while the parent turn ran, before the parent model looked again
   private readonly ctx: AgentCtx;
@@ -66,6 +71,8 @@ export class SubagentTracker {
       typeof params.item.text === "string"
     )
       child.text = params.item.text;
+    if (!child.done && method === "item/reasoning/summaryTextDelta")
+      forwardChildSummary(child, params);
     // Child output reaches the parent card through the child's own translator, tagged with the spawning call. Turn lifecycle is never fed to it.
     if (!child.done && (method === "item/started" || method === "item/completed"))
       forwardChildItem(child, params.item || {}, method === "item/completed");
@@ -73,6 +80,7 @@ export class SubagentTracker {
     if (!child.done && failure) {
       child.done = true;
       child.failed = failure.slice(0, 300);
+      child.summaries.clear();
       this.ctx.event({
         type: "system",
         subtype: "task_notification",
@@ -99,9 +107,19 @@ export class SubagentTracker {
   onActivity(item: any, done: boolean, busy: boolean): void {
     if (!done || !item.agentThreadId) return;
     const child = this.children.get(item.agentThreadId);
-    if (item.kind === "started" && !this.children.has(item.agentThreadId)) this.started(item);
-    else if (item.kind === "completed" && child && !child.done)
+    if (item.kind === "started" && !child) this.started(item);
+    if (child && item.prompt) this.setPrompt(child, item.prompt);
+    if (item.kind === "completed" && child && !child.done)
       this.completed(item.agentThreadId, child, busy);
+  }
+
+  rememberPrompt(callId: string, prompt: string, threadId: string, exactCall = true): void {
+    const child = this.children.get(threadId);
+    if (child && (!exactCall || child.call === callId)) {
+      this.setPrompt(child, prompt);
+      return;
+    }
+    this.pendingPrompts.set(threadId, { callId, prompt });
   }
 
   wakeUnseen(): void {
@@ -111,11 +129,18 @@ export class SubagentTracker {
 
   private started(item: any): void {
     const ctx = this.ctx;
+    const pending = this.pendingPrompts.get(item.agentThreadId);
+    const prompt = typeof item.prompt === "string" ? item.prompt : pending?.prompt;
+    this.pendingPrompts.delete(item.agentThreadId);
     this.children.set(item.agentThreadId, {
       path: item.agentPath || "subagent",
       call: item.id,
       text: "",
+      prompt,
+      promptSent: typeof prompt === "string",
+      summaries: new SummaryAccumulator(),
       translate: codexTranslator((event) => ctx.event({ ...event, parent_tool_use_id: item.id })),
+      emit: (event) => ctx.event({ ...event, parent_tool_use_id: item.id }),
     });
     ctx.event({
       type: "assistant",
@@ -126,7 +151,10 @@ export class SubagentTracker {
             type: "tool_use",
             id: item.id,
             name: "Agent",
-            input: { description: item.agentPath || "Subagent" },
+            input: {
+              description: item.agentPath || "Subagent",
+              ...(prompt ? { prompt } : {}),
+            },
           },
         ],
       },
@@ -156,8 +184,21 @@ export class SubagentTracker {
     this.backgroundChanged();
   }
 
+  private setPrompt(child: ChildAgent, prompt: string): void {
+    if (!prompt || child.promptSent) return;
+    child.prompt = prompt;
+    child.promptSent = true;
+    this.ctx.event({
+      type: "tool_update",
+      tool_use_id: child.call,
+      name: "Agent",
+      input: { description: child.path, prompt },
+    });
+  }
+
   private completed(threadId: string, child: ChildAgent, busy: boolean): void {
     child.done = true;
+    child.summaries.clear();
     this.ctx.event({
       type: "system",
       subtype: "task_notification",
@@ -177,9 +218,22 @@ export class SubagentTracker {
 }
 
 function forwardChildItem(child: ChildAgent, item: any, done: boolean): void {
-  const row = adaptItem(item, done);
+  const row = adaptItem(done ? child.summaries.complete(item) : item, done);
   if (row)
     child.translate(
       row.item?.questions ? { ...row, item: { ...row.item, questions: undefined } } : row,
     ); // a child cannot raise a console question card
+}
+
+function forwardChildSummary(child: ChildAgent, params: any): void {
+  const delta = child.summaries.append(params);
+  if (!delta) return;
+  child.emit({
+    type: "stream_event",
+    event: {
+      type: "content_block_delta",
+      index: delta.summaryIndex,
+      delta: { type: "thinking_delta", thinking: delta.delta },
+    },
+  });
 }

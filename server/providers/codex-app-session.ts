@@ -2,11 +2,12 @@ import { randomUUID } from "node:crypto";
 import { launch as sandboxLaunch } from "../automation/sandbox.ts";
 import { retryEvent } from "../turn-timing.ts";
 import { harnessInstructions, personaFor, personaInstructions } from "./brain.ts";
-import { adaptItem } from "./codex-app-items.ts";
+import { adaptItem, SummaryAccumulator } from "./codex-app-items.ts";
 import { codexQuestion } from "./codex-app-questions.ts";
 import { CodexRpc } from "./codex-app-rpc.ts";
 import { SubagentTracker } from "./codex-app-subagents.ts";
 import { codexRouting } from "./codex-routing.ts";
+import { CodexTelemetry } from "./codex-telemetry.ts";
 import { consoleCodexMcpArgs } from "./console-mcp.mjs";
 import { childEnv } from "./env.ts";
 import { type Proc, parseJson, spawnLines } from "./proc.ts";
@@ -33,6 +34,7 @@ const NOTIFICATION_HANDLERS = new Map<string, NotificationHandler>([
   ["turn/started", (session, params) => session.turnStarted(params)],
   ["turn/completed", (session, params) => session.turnCompleted(params)],
   ["item/started", (session, params) => session.itemEvent(params, false)],
+  ["item/reasoning/summaryTextDelta", (session, params) => session.reasoningDelta(params)],
   ["item/completed", (session, params) => session.itemEvent(params, true)],
   ["thread/tokenUsage/updated", (session, params) => session.tokenUsageUpdated(params)],
   ["account/rateLimits/updated", (session, params) => session.rateLimitsUpdated(params)],
@@ -106,6 +108,7 @@ export class CodexAppSession {
   readonly translate: (row: any) => void;
   readonly rpc: CodexRpc;
   readonly subagents: SubagentTracker;
+  readonly telemetry = new CodexTelemetry("");
   threadId: string | undefined;
   active: string | undefined;
   operation: "turn" | "compact" | undefined;
@@ -113,6 +116,7 @@ export class CodexAppSession {
   compactTimer: NodeJS.Timeout | undefined;
   total: any;
   baseline: any;
+  private readonly summaries = new SummaryAccumulator();
   readonly asks = new Map<string, PendingAsk>(); // pending questions by canonical id
   // App-server request ids restart with each child process. History persists
   // across those restarts, so canonical ids also need a process-specific prefix.
@@ -173,6 +177,7 @@ export class CodexAppSession {
     this.operation = undefined;
     this.active = undefined;
     clearTimeout(this.compactTimer);
+    this.summaries.clear();
     let message = error;
     if (wasCompact && !this.compactConfirmed && !message)
       message = "Codex did not confirm context compaction.";
@@ -215,6 +220,8 @@ export class CodexAppSession {
       threadParams(this.spec, this.threadId, brain),
     );
     this.threadId = result.thread.id;
+    if (typeof result.thread.path === "string") this.telemetry.setFile(result.thread.path);
+    else this.telemetry.setSession(this.threadId);
     this.translate({
       type: "thread.started",
       thread_id: this.threadId,
@@ -291,6 +298,7 @@ export class CodexAppSession {
         : params.turn?.error?.message || `Codex turn ${params.turn?.status || "failed"}.`,
     );
     this.subagents.wakeUnseen();
+    this.summaries.clear();
   }
 
   itemEvent(params: any, done: boolean): void {
@@ -298,6 +306,20 @@ export class CodexAppSession {
     this.subagents.noteParentActivity(item.type);
     if (item.type === "subAgentActivity") {
       this.subagents.onActivity(item, done, Boolean(this.operation));
+      const child = this.subagents.children.get(item.agentThreadId);
+      if (done && item.kind === "started" && child && !child.promptSent)
+        this.resolveSpawnPrompt(item, 0);
+      return;
+    }
+    if (item.type === "collabAgentToolCall") {
+      const prompt = item.prompt;
+      if (item.tool === "spawnAgent" && typeof prompt === "string")
+        for (const threadId of item.receiverThreadIds || [])
+          this.subagents.rememberPrompt(item.id, prompt, threadId, false);
+      return;
+    }
+    if (item.type === "reasoning") {
+      this.reasoningEvent(item, done);
       return;
     }
     if (item.type === "contextCompaction" && done) {
@@ -312,6 +334,41 @@ export class CodexAppSession {
         type: "assistant",
         message: { content: [{ type: "text", text: item.text }] },
       });
+  }
+
+  private resolveSpawnPrompt(item: any, attempt: number): void {
+    const call = this.telemetry
+      .readSpawnPrompts()
+      .find((record) => record.callId === item.id && record.prompt);
+    if (call) {
+      this.subagents.rememberPrompt(item.id, call.prompt, item.agentThreadId);
+      return;
+    }
+    if (attempt < 10) {
+      const retry = setTimeout(() => this.resolveSpawnPrompt(item, attempt + 1), 200);
+      retry.unref();
+    }
+  }
+
+  private reasoningEvent(item: any, done: boolean): void {
+    if (typeof item.id !== "string") return;
+    if (done) {
+      const row = adaptItem(this.summaries.complete(item), true);
+      if (row) this.translate(row);
+    }
+  }
+
+  reasoningDelta(params: any): void {
+    const delta = this.summaries.append(params);
+    if (!delta) return;
+    this.ctx.event({
+      type: "stream_event",
+      event: {
+        type: "content_block_delta",
+        index: delta.summaryIndex,
+        delta: { type: "thinking_delta", thinking: delta.delta },
+      },
+    });
   }
 
   tokenUsageUpdated(params: any): void {
@@ -380,6 +437,7 @@ export class CodexAppSession {
         this.rpc.request("turn/start", {
           threadId: this.threadId,
           input: turnInput(text, images),
+          summary: "auto",
           ...(hasEffort(this.spec) ? { effort: this.spec.effort } : {}),
         }),
       )
@@ -430,6 +488,7 @@ export class CodexAppSession {
 
   stop(hard: boolean): void {
     this.operation = undefined;
+    this.summaries.clear();
     clearTimeout(this.compactTimer);
     this.cancelQuestions();
     if (hard) this.proc.kill();
