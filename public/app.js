@@ -1040,8 +1040,8 @@ const modeItems = (modes) =>
 
 function chipTrigger(kind) {
   return (it, b) => {
-    if (!it && kind === "model" && cur()) {
-      const thread = cur();
+    const thread = state.threads.get(state.current);
+    if (!it && kind === "model" && thread) {
       it =
         accountProvider(thread.provider, thread.claudeAccount)?.modelDetails?.[thread.model] ||
         modelMeta(thread.model);

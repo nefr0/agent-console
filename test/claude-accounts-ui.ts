@@ -161,9 +161,13 @@ try {
     page.on("pageerror", (error) => pageErrors.push(error.message));
     const pushUsage = await fixtureUsage(page);
     await page.goto(base);
-    await page.waitForFunction(
-      () => document.getElementById("ttl")?.textContent === "Legacy Sunny",
-    );
+    await page
+      .waitForFunction(() => document.getElementById("ttl")?.textContent === "Legacy Sunny")
+      .catch(async (error) => {
+        throw new Error(
+          `${error.message}\nBrowser: ${pageErrors.join("; ")}\nServer: ${errors}\nTitle: ${await page.locator("#ttl").textContent()}`,
+        );
+      });
     assert.match(await page.locator("#thread-account").innerText(), /Sunny/);
     assert.match(await page.locator("#model").innerText(), /Fable 5.1/);
     await page.locator("#model").click();
