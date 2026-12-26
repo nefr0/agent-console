@@ -128,6 +128,8 @@ try {
   fifth.tick();
   assert.equal(updates.length, 0);
   // and a finished PR can ship again
+  // drop the first run's release file, or a quick child replays it before the new outcome is written
+  fs.rmSync(path.join(scratch, "release-6"));
   assert.equal(fifth.start(job(6)).state, "running");
   release(6, "Stop: timed out", 3);
   await wait(() => fifth.get("o/r#6")?.state === "failed", "timeout outcome");
