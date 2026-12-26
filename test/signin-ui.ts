@@ -1,4 +1,4 @@
-// Coder sign-in expiry: requests redirected to Coder's sign-in page are reported as such and recovered by a reload that keeps the draft.
+// Sign-in expiry: requests answered 401, or redirected to Coder's sign-in page, are reported as such and recovered by a reload that keeps the draft.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -95,10 +95,10 @@ try {
   const page = await open();
   await page.route("**/uploads/**", (r) => r.fulfill(coderSignIn));
   await page.setInputFiles("#file", { name: "shot.png", mimeType: "image/png", buffer: png });
-  await page.waitForSelector('.errtxt:has-text("Coder sign-in expired")');
-  assert.equal(await page.locator("#thumbs li").count(), 0, "failed upload is dropped");
+  await page.getByText("shot.png: Sign-in expired.").waitFor();
+  assert.equal(await page.locator("#thumbs li").count(), 1, "failed upload stays as a draft");
   await page.waitForSelector('#banner:not([hidden]) button:has-text("Sign in again")');
-  assert.match((await page.textContent("#banner")) || "", /^Coder sign-in expired/);
+  assert.match((await page.textContent("#banner")) || "", /^Sign-in expired/);
   console.log("PASS  sign-in: redirected upload is reported and Sign in again is offered");
 
   // 2. Sign in again reloads (through Coder in real use) and keeps the typed draft
@@ -123,7 +123,7 @@ try {
 
   // 3. the live connection drops and reconnects are refused: show sign-in, not "Reconnecting…" forever
   const p2 = await open();
-  await p2.route("**/manifest.webmanifest", (r) => r.fulfill(coderSignIn));
+  await p2.route("**/manifest.webmanifest", (r) => r.fulfill({ status: 401 }));
   refuse = true;
   for (const s of sockets.splice(0)) s.close();
   await p2.waitForSelector('#banner:not([hidden]) button:has-text("Sign in again")', {

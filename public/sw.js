@@ -4,13 +4,13 @@ self.addEventListener("activate", (e) =>
   e.waitUntil(Promise.all([self.clients.claim(), self.registration.navigationPreload?.enable()])),
 );
 
-// While the server restarts, the Coder proxy answers page loads with 502 (or the fetch fails outright).
+// While the server restarts, the proxy answers page loads with 502 (or the fetch fails outright).
 // Show a page that polls until the server answers, then reloads, instead of the proxy's error.
 const DOWN = new Set([502, 503, 504]);
 const RETRY_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Agent Console restarting</title><meta name="color-scheme" content="light dark">
 <style>body{font:16px system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;text-align:center}p{margin:.4em}small{opacity:.6}</style>
-</head><body><div><p>Agent Console is restarting…</p><p><small id="s">Retrying</small></p><p id="other" hidden><a href="/coder-login">Use Coder sign-in</a></p></div><script>
+</head><body><div><p>Agent Console is restarting…</p><p><small id="s">Retrying</small></p></div><script>
 const start = Date.now(), s = document.getElementById("s");
 async function poll() {
   try {
@@ -19,7 +19,6 @@ async function poll() {
   } catch {}
   const secs = Math.round((Date.now() - start) / 1000);
   s.textContent = secs < 60 ? "Retrying (" + secs + " s)" : "Still down after " + secs + " s. Check: agent-console status";
-  document.getElementById("other").hidden = secs < 60;
   setTimeout(poll, 1000);
 }
 setTimeout(poll, 1000);

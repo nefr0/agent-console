@@ -1,4 +1,4 @@
-// While the server restarts, the Coder proxy answers page loads with 502. The service worker must show a retry page
+// While the server restarts, the proxy answers page loads with 502. The service worker must show a retry page
 // that reloads by itself once the server answers again, and must leave healthy page loads alone.
 import assert from "node:assert/strict";
 import fs from "node:fs";

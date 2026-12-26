@@ -50,10 +50,14 @@ assert.equal(tokenValid(makeToken()), true);
 assert.equal(keyTokenValid(makeToken()), false, "a password session is not a key session");
 assert.equal(tokenValid(makeToken("unknown-key")), false, "a session dies with its key");
 
-// Stands in for Caddy + Coder: key paths and key sessions go to the gateway, the rest to the signed-in loopback port.
+// Stands in for the proxy. Until the first key exists, requests without a key session go to the signed-in loopback
+// port, as in recovery; after that everything goes to the gateway.
+let gateOnly = false;
 const edge = http.createServer((req, res) => {
   const toGate =
-    /^\/login(?:\/|\?|$)/.test(req.url!) || /__Host-ac_session=/.test(req.headers.cookie || "");
+    gateOnly ||
+    /^\/login(?:\/|\?|$)/.test(req.url!) ||
+    /__Host-ac_session=/.test(req.headers.cookie || "");
   const coder = {
     host: `127.0.0.1:${mainPort}`,
     cookie: passwordCookie,
@@ -175,23 +179,25 @@ try {
   const page = await context.newPage();
   const devtools = await context.newCDPSession(page);
   await devtools.send("WebAuthn.enable");
-  await devtools.send("WebAuthn.addVirtualAuthenticator", {
-    options: {
-      protocol: "ctap2",
-      ctap2Version: "ctap2_1",
-      transport: "internal",
-      hasResidentKey: true,
-      hasUserVerification: true,
-      hasPrf: true,
-      isUserVerified: true,
-      automaticPresenceSimulation: true,
-    },
+  const authenticator = {
+    protocol: "ctap2",
+    ctap2Version: "ctap2_1",
+    transport: "internal",
+    hasResidentKey: true,
+    hasUserVerification: true,
+    hasPrf: true,
+    isUserVerified: true,
+    automaticPresenceSimulation: true,
+  } as const;
+  const { authenticatorId } = await devtools.send("WebAuthn.addVirtualAuthenticator", {
+    options: authenticator,
   });
   await page.goto(`${origin}/login-keys`);
   if (process.env.OUT) await page.screenshot({ path: `${process.env.OUT}/login-keys-empty.png` });
   await page.getByRole("button", { name: "Set up this device" }).click();
   await page.getByText("Key added.").waitFor();
   if (process.env.OUT) await page.screenshot({ path: `${process.env.OUT}/login-keys-added.png` });
+  gateOnly = true;
   const saved = JSON.parse(fs.readFileSync(path.join(data, "login-keys.json"), "utf8"));
   assert.equal(saved.keys.length, 1);
   assert.equal(Buffer.from(saved.keys[0].mldsaPublicKey, "base64url").length, 1952);
@@ -245,11 +251,34 @@ try {
   const issued = cookies.find((cookie) => cookie.name === "__Host-ac_session");
   assert.ok(issued?.httpOnly && issued.secure && issued.sameSite === "Strict");
 
-  // ---- removing the key ends its sessions
+  // a link from another site comes without the Strict cookie; it still ends signed in, where it was going
+  await page.route("https://elsewhere.test/", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<a href="${origin}/?share_text=hi#thread=none">open</a>`,
+    }),
+  );
+  await page.goto("https://elsewhere.test/");
+  const landed = page.waitForRequest((req) => new URL(req.url()).pathname === "/login");
+  await page.getByRole("link", { name: "open" }).click();
+  await landed;
+  await page.waitForURL((url) => url.origin === origin && url.pathname === "/");
+
+  // ---- the only key stays; removing a key ends its sessions
   page.on("dialog", (dialog) => void dialog.accept());
   await page.goto(`${origin}/login-keys`);
-  await page.getByRole("button", { name: /^Remove key/ }).click();
-  await page.getByText("No key yet.").waitFor();
+  const removeButtons = page.getByRole("button", { name: /^Remove key/ });
+  await removeButtons.click();
+  await page.getByText("This is the only key.").waitFor();
+  assert.equal((await gate("GET", "/api/login-keys", { cookie: session })).status, 200);
+  await devtools.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId });
+  await devtools.send("WebAuthn.addVirtualAuthenticator", { options: authenticator });
+  await page.getByRole("button", { name: "Set up this device" }).click();
+  await page.getByText("Key added.").waitFor();
+  assert.equal(await removeButtons.count(), 2);
+  await removeButtons.first().click();
+  await page.getByText("Key removed.").waitFor();
+  assert.equal(await removeButtons.count(), 1);
   assert.equal((await gate("GET", "/api/login-keys", { cookie: session })).status, 401);
   console.log("login-keys ok");
 } catch (error) {

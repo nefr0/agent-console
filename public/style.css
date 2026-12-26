@@ -3841,14 +3841,9 @@ body.login {
 }
 
 .login-more {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: var(--sp-2) var(--sp-4);
-  font: var(--fw-reg) var(--f-sm);
-}
-.login-more a {
+  margin: 0;
   color: var(--t2);
+  font: var(--fw-reg) var(--f-sm);
 }
 
 /* ---------- compact width: sidebar becomes a drawer, panel goes full-bleed ---------- */
