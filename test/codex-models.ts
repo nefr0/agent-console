@@ -102,6 +102,7 @@ try {
   fs.writeFileSync(path.join(scratch, "fail"), "fail");
   assert.equal(await refreshCodexModels(), false);
   assert.deepEqual(codexModels(), details, "failure preserves successful catalog");
+  await checkPlan();
   const executablePath = process.env.PATH;
   process.env.PATH = path.join(scratch, "missing-bin");
   assert.equal(await refreshCodexModels(), false, "missing CLI preserves fallback");
@@ -112,4 +113,54 @@ try {
   );
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
+}
+
+async function checkPlan() {
+  const { randomUUID } = await import("node:crypto");
+  const { codexModels } = await import("../server/providers/codex-models.ts");
+  const { accessToken, directory, storePlan, readPlan, updateModels, resource, issuer } =
+    await import("../server/providers/plan-account.ts");
+  const original = globalThis.fetch;
+  fs.mkdirSync(directory, { mode: 0o700 });
+  const replacement = randomUUID();
+  const rotated = randomUUID();
+  const previous = randomUUID();
+  storePlan("session", { expires: 0, client_id: randomUUID(), refresh_token: previous });
+  let refreshes = 0;
+  globalThis.fetch = async (url, options) => {
+    if (String(url) === issuer + "/api/accounts/oauth/token") {
+      refreshes++;
+      assert.ok(options?.body instanceof URLSearchParams);
+      assert.ok(options.body.get("refresh_token") === previous);
+      return Response.json({ access_token: replacement, refresh_token: rotated, expires_in: 3600 });
+    }
+    assert.equal(String(url), resource + "/models");
+    assert.ok(new Headers(options?.headers).get("authorization") === "Bearer " + replacement);
+    return Response.json({
+      models: [
+        {
+          slug: "visible",
+          visibility: "list",
+          display_name: "Sample",
+          supported_reasoning_levels: [{ effort: "medium" }],
+        },
+        { slug: "hidden", visibility: "hide" },
+      ],
+    });
+  };
+  try {
+    await updateModels(await accessToken());
+    assert.ok((await accessToken()) === replacement);
+    assert.equal(refreshes, 1);
+    assert.ok(readPlan("session").refresh_token === rotated);
+    assert.equal(fs.statSync(path.join(directory, "session")).mode & 0o777, 0o600);
+    const models = codexModels();
+    assert.equal(models["plan/visible"].label, "ChatGPT plan · Sample");
+    assert.deepEqual(models["plan/visible"].efforts, ["medium"]);
+    assert.ok(!models["plan/hidden"]);
+    assert.ok(!JSON.stringify(models).includes(replacement));
+  } finally {
+    globalThis.fetch = original;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 }

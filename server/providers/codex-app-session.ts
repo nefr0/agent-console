@@ -6,7 +6,7 @@ import { adaptItem, SummaryAccumulator } from "./codex-app-items.ts";
 import { codexQuestion } from "./codex-app-questions.ts";
 import { CodexRpc } from "./codex-app-rpc.ts";
 import { SubagentTracker } from "./codex-app-subagents.ts";
-import { codexRouting } from "./codex-routing.ts";
+import { codexModel, modelRouting, planPrefix } from "./codex-routing.ts";
 import { CodexTelemetry } from "./codex-telemetry.ts";
 import { consoleCodexMcpArgs } from "./console-mcp.mjs";
 import { childEnv } from "./env.ts";
@@ -57,7 +57,7 @@ function threadParams(spec: ThreadSpec, threadId: string | undefined, brain: str
     cwd: spec.cwd,
     approvalPolicy: "never",
     sandbox: sandboxMode(spec.mode),
-    ...(spec.model !== "default" ? { model: spec.model } : {}),
+    ...(spec.model !== "default" ? { model: codexModel(spec.model) } : {}),
     ...(hasEffort(spec) ? { config: { model_reasoning_effort: spec.effort } } : {}),
     ...(brain ? { developerInstructions: brain } : {}),
   };
@@ -139,7 +139,10 @@ export class CodexAppSession {
       process.env.AGENT_CONSOLE_CODEX_ASK === "0"
         ? []
         : ["--enable", "default_mode_request_user_input"];
-    const routing = codexRouting({ ...childEnv(), AGENT_CONSOLE_THREAD: this.spec.id });
+    const routing = modelRouting(
+      { ...childEnv(), AGENT_CONSOLE_THREAD: this.spec.id },
+      this.spec.model,
+    );
     const launch = sandboxLaunch(
       this.spec,
       "codex",
@@ -437,7 +440,7 @@ export class CodexAppSession {
         this.rpc.request("turn/start", {
           threadId: this.threadId,
           input: turnInput(text, images),
-          summary: "auto",
+          summary: this.spec.model.startsWith(planPrefix) ? "detailed" : "auto",
           ...(hasEffort(this.spec) ? { effort: this.spec.effort } : {}),
         }),
       )

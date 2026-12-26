@@ -42,6 +42,8 @@ process.stdin.on('data',b=>{buffer+=b;let i;while((i=buffer.indexOf('\\n'))>=0){
   };
   for (const [model, effort, session] of [
     ["fixture-model", "high", "fixture-session"],
+    ["plan/fixture-model", "medium", undefined],
+    ["plan/fixture-model", "medium", "resumed-plan"],
     ["default", "high", undefined],
     ["default", "default", undefined],
   ]) {
@@ -68,7 +70,23 @@ process.stdin.on('data',b=>{buffer+=b;let i;while((i=buffer.indexOf('\\n'))>=0){
       assert.equal(privacy, "off");
       const thread = requests.find((m: any) => m.method.startsWith("thread/"));
       assert.equal(thread.method, session ? "thread/resume" : "thread/start");
-      assert.equal(thread.params.model, model === "default" ? undefined : model);
+      const plan = model!.startsWith("plan/");
+      assert.equal(
+        thread.params.model,
+        model === "default" ? undefined : model!.replace(/^plan\//, ""),
+      );
+      assert.equal(args.includes('model_provider="agent_console_plan"'), plan);
+      if (plan) {
+        assert.ok(
+          args.includes('model_providers.agent_console_plan.base_url="https://api.openai.com/v1"'),
+        );
+        assert.ok(args.some((arg: string) => arg.endsWith('/bin/agent-console-plan"')));
+        assert.ok(
+          !args.some(
+            (arg: string) => arg.includes("bearer_token") || arg.includes("openai_base_url"),
+          ),
+        );
+      }
       assert.equal(
         thread.params.config?.model_reasoning_effort,
         effort === "default" ? undefined : effort,
@@ -77,7 +95,7 @@ process.stdin.on('data',b=>{buffer+=b;let i;while((i=buffer.indexOf('\\n'))>=0){
       assert.equal(thread.params.sandbox, "danger-full-access");
       assert.equal(thread.params.approvalPolicy, "never");
       const turn = requests.find((m: any) => m.method === "turn/start");
-      assert.equal(turn.params.summary, "auto");
+      assert.equal(turn.params.summary, plan ? "detailed" : "auto");
       assert.ok(r.events.some((e) => e.type === "context_usage" && e.used === 120));
       assert.ok(r.events.some((e) => e.type === "token_usage" && e.input_tokens === 100));
       assert.ok(r.events.some((e) => e.type === "token_usage" && e.reasoning_output_tokens === 10));
