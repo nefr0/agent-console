@@ -40,7 +40,11 @@ fs.writeFileSync(
   path.join(data, "threads.json"),
   JSON.stringify([
     thread("legacy-sunny", "Legacy Sunny"),
-    thread("fixture-nefro", "Nefro account", "nefro"),
+    {
+      ...thread("fixture-nefro", "Nefro account", "nefro"),
+      mode: "bypassPermissions",
+      quotaPaused: { provider: "claude:nefro", windowLabel: "5-hour", resetsAt: 9e12 },
+    },
   ]),
 );
 fs.writeFileSync(path.join(data, "queues.json"), "{}");
@@ -192,6 +196,16 @@ try {
       "Catalog rendering preserves stored aliases.",
     );
     if (name === "phone") await page.locator("#menu").click();
+    for (const [title, account] of [
+      ["Legacy Sunny", "Sunny"],
+      ["Nefro account", "Nefro"],
+    ]) {
+      const row = page.locator("#threads li").filter({ hasText: title }).first();
+      const meta = row.locator(".meta");
+      assert.equal(await meta.locator(".tag").first().innerText(), `Claude · ${account}`);
+      assert.ok(await meta.evaluate((line) => line.scrollWidth <= line.clientWidth));
+    }
+    await page.locator("#threads").screenshot({ path: path.join(out, `${name}-accounts.png`) });
     const selector = page.locator("#usage-provider");
     await selector.waitFor();
     assert.equal(await selector.innerText(), "Claude · Sunny");

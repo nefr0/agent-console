@@ -749,7 +749,17 @@ main {
   background: var(--accent);
   animation: none;
 }
-.thread-list .meta .tag.limit-tag {
+.thread-list .thread-details {
+  grid-column: 1 / 3;
+  grid-row: 2;
+  min-width: 0;
+}
+.thread-list .thread-details > .tag {
+  display: flex;
+  width: fit-content;
+  margin-top: 2px;
+  padding: 0;
+  background: none;
   color: var(--warn);
 }
 .thread-list .meta {
@@ -5152,8 +5162,7 @@ body.sharing .row-more {
   background: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-tint);
 }
-.question-tag,
-.thread-list .meta .question-tag {
+.question-tag {
   color: var(--warn);
 }
 @media (max-width: 440px) {
