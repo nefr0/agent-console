@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { CodexRpc } from "./codex-app-rpc.ts";
+import { planPrefix } from "./codex-routing.ts";
 import { childEnv } from "./env.ts";
+import { readPlan } from "./plan-account.ts";
 
 interface CachedModel {
   slug: string;
@@ -93,7 +95,25 @@ export function codexModels() {
   details.default.efforts = known.length
     ? known[0].filter((effort) => known.every((levels) => levels.includes(effort)))
     : [];
+  for (const model of planModels()) {
+    details[planPrefix + model.slug] = {
+      label: "ChatGPT plan · " + (model.display_name || model.slug),
+      description:
+        "Uses ChatGPT plan access through the Responses API and requests detailed reasoning summaries.",
+      efforts: (model.supported_reasoning_levels || []).map((level) => level.effort),
+      defaultEffort: model.default_reasoning_level,
+    };
+  }
   return details;
+}
+
+function planModels(): CachedModel[] {
+  try {
+    const models = readPlan("models");
+    return Array.isArray(models) ? models : [];
+  } catch {
+    return [];
+  }
 }
 
 function normalizeModels(models: ListedModel[]): CachedModel[] {

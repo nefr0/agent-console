@@ -1,4 +1,4 @@
-import { codexRouting } from "./codex-routing.ts";
+import { codexModel, modelRouting } from "./codex-routing.ts";
 import { childEnv } from "./env.ts";
 import { parseJson, spawnLines } from "./proc.ts";
 import type { AgentCtx, ThreadSpec } from "./types.ts";
@@ -53,7 +53,7 @@ function resumeCompactThread(state: CompactState) {
     cwd: thread.cwd,
     approvalPolicy: "never",
     sandbox: compactSandbox(thread.mode),
-    ...(thread.model !== "default" ? { model: thread.model } : {}),
+    ...(thread.model !== "default" ? { model: codexModel(thread.model) } : {}),
     ...(thread.effort && thread.effort !== "default"
       ? { config: { model_reasoning_effort: thread.effort } }
       : {}),
@@ -116,7 +116,7 @@ export function compactCodex(t: ThreadSpec, ctx: AgentCtx) {
     timer: undefined,
     proc: undefined,
   };
-  const routing = codexRouting(childEnv());
+  const routing = modelRouting(childEnv(), t.model);
   state.proc = spawnLines(
     "codex compaction",
     "codex",
