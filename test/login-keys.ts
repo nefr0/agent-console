@@ -56,7 +56,8 @@ let gateOnly = false;
 const edge = http.createServer((req, res) => {
   const toGate =
     gateOnly ||
-    /^\/login(?:\/|\?|$)/.test(req.url!) || /__Host-ac_session=/.test(req.headers.cookie || "");
+    /^\/login(?:\/|\?|$)/.test(req.url!) ||
+    /__Host-ac_session=/.test(req.headers.cookie || "");
   const coder = {
     host: `127.0.0.1:${mainPort}`,
     cookie: passwordCookie,
