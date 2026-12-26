@@ -84,6 +84,8 @@ import { IdeaError, Ideas } from "./ideas.ts";
 import { createIssueDraft } from "./issue-draft.ts";
 import { createReviewer, MAX_RECOVERIES } from "./issue-review.ts";
 import { LatencyStore } from "./latency.ts";
+import { createGateway, listenGateway, loadGatewayConfig, viaGateway } from "./login-gateway.ts";
+import { mountKeyAdmin, mountKeyLogin } from "./login-keys.ts";
 import { createWorkspaceMonitor } from "./monitor-wire.ts";
 import { Notifications } from "./notifications.ts";
 import { researchToolText, runPiResearch } from "./pi-subagent-worker.ts";
@@ -172,7 +174,7 @@ const sendPublic = (res: express.Response, name: string) =>
     ? staticAssets.sendPage(res.req, res, name)
     : res.sendFile(name, { root: PUBLIC_DIR });
 const PORT = Number(process.env.PORT || 7070);
-const HOST = "127.0.0.1"; // never listen publicly; Coder's port proxy is the only way in
+const HOST = "127.0.0.1"; // never listen publicly: the ways in are Coder's port proxy and the key-only login gateway
 const HOME = os.homedir();
 const REPOS = path.join(HOME, "repos");
 
@@ -811,7 +813,10 @@ app.use((_req, res, next) => {
   next();
 });
 
-app.get("/login", (req, res) => (authed(req) ? res.redirect("/") : sendPublic(res, "login.html")));
+app.get("/login", (req, res) => {
+  if (authed(req)) return res.redirect("/");
+  sendPublic(res, viaGateway(req) ? "login-key.html" : "login.html");
+});
 // ---- attachments: upload (raw bytes), download, discard. State-changing, so cookie auth alone is not enough: same-origin only.
 const sameOrigin: express.RequestHandler = (req, res, next) => {
   try {
@@ -829,6 +834,14 @@ app.post("/login", sameOrigin, express.json({ limit: "1kb" }), (req, res) => {
   res.json({ ok: true });
 });
 app.get("/login.js", (_req, res) => sendPublic(res, "login.js"));
+// Sign-in with a passkey + ML-DSA key (#571). Its assets sit under /login/ so the reverse proxy can route them by prefix.
+const gatewayConfig = loadGatewayConfig(PORT);
+if (gatewayConfig) mountKeyLogin(app, gatewayConfig.origin, sameOrigin);
+const LOGIN_ASSET =
+  /^\/(?:style\.css|icon\.svg|login-key\.js|pq-key\.js|vendor\/(?:noble-ml-dsa|simplewebauthn-browser)\.js|fonts\/[\w-]+\.woff2)$/;
+app.use("/login/static", (req, res) =>
+  LOGIN_ASSET.test(req.path) ? sendPublic(res, req.path.slice(1)) : res.status(404).end(),
+);
 app.get("/style.css", (_req, res) => sendPublic(res, "style.css"));
 app.use("/fonts", express.static(path.join(ROOT, "public", "fonts"), { maxAge: "7d" })); // OFL fonts: public, so the sign-in page can use them too
 app.get("/icon.svg", (_req, res) => sendPublic(res, "icon.svg"));
@@ -986,6 +999,8 @@ app.use((req, res, next) => {
   }
   res.status(401).end();
 });
+app.get("/login-keys", (_req, res) => sendPublic(res, "login-keys.html"));
+if (gatewayConfig) mountKeyAdmin(app, gatewayConfig.origin, sameOrigin);
 // Session transcripts stay behind the same authentication as the conversations.
 app.get("/api/sessions/search", async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
@@ -2450,6 +2465,8 @@ if (acodeSettings) {
   );
 }
 
+const gateway = gatewayConfig && createGateway(gatewayConfig, { request: app, upgrade });
+
 // Runs once the state and routes exist; the port is already bound, so this is the old listen callback.
 function startServing() {
   const defaultDataDir = path.join(os.homedir(), ".config", "agent-console");
@@ -2462,6 +2479,7 @@ function startServing() {
   startModelRateBroker(PORT); // same rule: a scratch server that lost the port must not repoint the live broker
   startHostSampler(); // 5 s host samples for the Host page's history charts
   workspaceMonitor?.start(); // reads those samples; alerts and escalation (docs/monitoring.md)
+  if (gateway && gatewayConfig) listenGateway(gateway, gatewayConfig);
   boot.mark("listening");
   boot.flush("listen");
   console.log(`agent-console listening on http://${HOST}:${PORT}`);
@@ -2583,6 +2601,7 @@ function newestProcesses(): string {
 // Stop accepting first, then tell every tab to reconnect; resolves when the tabs answered the close.
 function closeClients(): Promise<unknown> {
   server.close();
+  gateway?.close();
   const closed = [...clients].map(
     (socket) =>
       new Promise((resolve) => {
@@ -2591,6 +2610,7 @@ function closeClients(): Promise<unknown> {
       }),
   );
   server.closeAllConnections();
+  gateway?.closeAllConnections();
   return Promise.all(closed);
 }
 

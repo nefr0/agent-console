@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Sign-in keys · Agent Console</title>
+<link rel="icon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="theme-color" content="#eeeef2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0b0d" media="(prefers-color-scheme: dark)">
+<link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/dashboard.css"><link rel="stylesheet" href="/host.css"><link rel="stylesheet" href="/vault.css"></head>
+<body class="host vlt">
+<header class="dh">
+  <a class="btn ghost back" href="/" aria-label="Back to the console"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg><span>Console</span></a>
+  <h1>Sign-in keys</h1>
+  <a class="btn sm ghost" href="/security">Security</a>
+</header>
+<main id="hm" aria-busy="true">
+  <section class="vban" aria-label="Add a key">
+    <p><b>Quantum-safe sign-in without Coder</b><span>One fingerprint makes a passkey and an ML-DSA-65 key for this device.</span></p>
+    <button type="button" class="btn primary" id="key-add" disabled>Set up this device</button>
+  </section>
+  <p class="vmsg" id="key-message" role="status" hidden></p>
+  <section class="panel">
+    <div class="head"><h2>Keys</h2><a class="btn sm" id="key-try" href="/login" hidden>Try it</a></div>
+    <div class="rows" id="key-rows"></div>
+  </section>
+  <p class="note vfoot">Removing a key also signs out every browser that used it.</p>
+</main>
+<script src="/vendor/simplewebauthn-browser.js"></script><script type="module" src="/login-keys.js"></script></body></html>

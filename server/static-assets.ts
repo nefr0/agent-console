@@ -11,8 +11,8 @@ const NO_CACHE = "no-cache";
 // Only these asset kinds move under the prefix. sw.js (scope) and the manifest stay at the root.
 const REWRITE_EXT = new Set([".js", ".css", ".svg", ".png", ".woff2", ".ico"]);
 const ROOT_ONLY = new Set(["/sw.js"]);
-// login.html is served before auth and stays on the unprefixed paths.
-const UNPREFIXED_PAGES = new Set(["login.html"]);
+// The sign-in pages are served before auth and stay on the unprefixed paths.
+const UNPREFIXED_PAGES = new Set(["login.html", "login-key.html"]);
 const ATTR = /\b(src|href)="(\/[^"?#]*)([?#][^"]*)?"/g;
 const STATIC_IMPORT = /\b(?:import|export)\s*(?:[^'"()]*?\bfrom\s*)?["'](\.{1,2}\/[^"']+)["']/g;
 const MODULE_SCRIPT = /<script[^>]*\btype="module"[^>]*\bsrc="(\/[^"?#]+)"/g;

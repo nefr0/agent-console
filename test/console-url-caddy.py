@@ -61,6 +61,27 @@ class CoderFixture(BaseHTTPRequestHandler):
         pass
 
 
+class GatewayFixture(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps(
+            {
+                "gateway": self.path,
+                "host": self.headers["Host"],
+                "origin": self.headers.get("Origin"),
+                "proof": self.headers.get("X-Agent-Console-Proxy"),
+            }
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_POST = do_GET
+
+    def log_message(self, *_args):
+        pass
+
+
 class ConsoleRouting(unittest.TestCase):
     def request(self, host=SHORT, path="/api/threads", headers=None, method="GET", body=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
@@ -122,6 +143,47 @@ class ConsoleRouting(unittest.TestCase):
             _, _, body = self.request(host=host)
             self.assertEqual(json.loads(body)["host"], host)
 
+    def test_key_login_and_key_sessions_skip_coder(self):
+        session = "theme=dark; __Host-ac_session=1790000000000~key.mac"
+        for path, cookie in [
+            ("/login", ""),
+            ("/login?share_text=hi", ""),
+            ("/login/verify", ""),
+            ("/", session),
+            ("/api/doctor", session),
+        ]:
+            _, _, body = self.request(
+                path=path,
+                method="POST",
+                headers={
+                    "Cookie": cookie,
+                    "Origin": "https://" + SHORT,
+                    "X-Agent-Console-Proxy": "guess",
+                },
+            )
+            self.assertEqual(
+                json.loads(body),
+                {"gateway": path, "host": SHORT, "origin": "https://" + SHORT, "proof": None},
+            )
+
+    def test_everything_else_keeps_coder(self):
+        for path, cookie in [
+            ("/", ""),
+            ("/login-keys", ""),
+            ("/loginx", ""),
+            ("/api/login-keys", "coder_session_token=opaque"),
+            ("/", "x__Host-ac_session=1; __Host-ac_session="),
+        ]:
+            _, _, body = self.request(path=path, headers={"Cookie": cookie})
+            self.assertEqual(json.loads(body).get("host"), LONG, (path, cookie))
+
+    def test_coder_login_drops_the_key_session_without_any_upstream(self):
+        status, headers, _ = self.request(
+            path="/coder-login", headers={"Cookie": "__Host-ac_session=1.mac"}
+        )
+        self.assertEqual((status, headers["location"]), (303, "/"))
+        self.assertIn("__Host-ac_session=; Path=/; Max-Age=0;", headers["set-cookie"])
+
     def test_websocket_upgrade_passes_through(self):
         status, headers, _ = self.request(
             path="/",
@@ -144,6 +206,8 @@ if __name__ == "__main__":
         fixture = ThreadingHTTPServer(("127.0.0.1", 0), CoderFixture)
         thread = threading.Thread(target=fixture.serve_forever, daemon=True)
         thread.start()
+        gateway = ThreadingHTTPServer(("127.0.0.1", 0), GatewayFixture)
+        threading.Thread(target=gateway.serve_forever, daemon=True).start()
         with socket.socket() as reserved:
             reserved.bind(("127.0.0.1", 0))
             ConsoleRouting.port = reserved.getsockname()[1]
@@ -160,7 +224,11 @@ if __name__ == "__main__":
             capture_output=True,
             text=True,
             check=True,
-            env={**os.environ, "CODER_WORKSPACE_HOST_SUFFIX": WORKSPACE_HOST_SUFFIX},
+            env={
+                **os.environ,
+                "CODER_WORKSPACE_HOST_SUFFIX": WORKSPACE_HOST_SUFFIX,
+                "CONSOLE_GATEWAY": "127.0.0.1:" + str(gateway.server_port),
+            },
         )
         compiled = adapted.stdout.replace("127.0.0.1:7080", "127.0.0.1:" + str(fixture.server_port))
         runtime = scratch / "caddy.json"
@@ -192,4 +260,6 @@ if __name__ == "__main__":
                 process.wait(timeout=5)
                 fixture.shutdown()
                 fixture.server_close()
+                gateway.shutdown()
+                gateway.server_close()
         raise SystemExit(0 if result.wasSuccessful() else 1)

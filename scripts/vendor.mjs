@@ -9,9 +9,11 @@
 //   marked:      markdown parser ES module, imported by render.js as /vendor/marked.js (MIT)
 //   purify:      DOMPurify ES module, imported by render.js as /vendor/purify.js (MPL-2.0 OR Apache-2.0)
 //   panzoom:     image pan/pinch zoom ES module, lazy-loaded by file-viewer-zoom.js (MIT)
-//   simplewebauthn-browser: UMD bundle loaded by vault.html for passkeys (MIT)
+//   simplewebauthn-browser: UMD bundle loaded by vault.html and the sign-in key pages for passkeys (MIT)
+//   noble-ml-dsa: ML-DSA-65 key generation and signing, bundled into one ES module for pq-key.js (MIT)
 import fs from "node:fs";
 import path from "node:path";
+import { build } from "esbuild";
 
 const root = new URL("..", import.meta.url).pathname;
 const nm = (p) => path.join(root, "node_modules", p);
@@ -93,6 +95,18 @@ copy(
   out("vendor/simplewebauthn-browser.js"),
 );
 copy(nm("@simplewebauthn/browser/LICENSE.md"), out("vendor/simplewebauthn-browser.LICENSE.txt"));
+await build({
+  stdin: {
+    contents: 'export { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";',
+    resolveDir: root,
+  },
+  outfile: out("vendor/noble-ml-dsa.js"),
+  bundle: true,
+  minify: true,
+  format: "esm",
+  target: "es2022",
+});
+copy(nm("@noble/post-quantum/LICENSE"), out("vendor/noble-ml-dsa.LICENSE.txt"));
 const nodes = JSON.parse(fs.readFileSync(nm("lucide-static/icon-nodes.json"), "utf8"));
 const attrText = (attrs) =>
   Object.entries(attrs)
@@ -106,5 +120,5 @@ fs.mkdirSync(out("vendor/lucide"), { recursive: true });
 fs.writeFileSync(out("vendor/lucide/icons.json"), JSON.stringify(icons));
 copy(nm("lucide-static/LICENSE"), out("vendor/lucide/LICENSE.txt"));
 console.log(
-  "vendored fonts + highlight.js + chart.js + cytoscape + libavoid + lucide + marked + purify + simplewebauthn into public/",
+  "vendored fonts + highlight.js + chart.js + cytoscape + libavoid + lucide + marked + purify + simplewebauthn + noble-ml-dsa into public/",
 );

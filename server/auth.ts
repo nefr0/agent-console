@@ -36,17 +36,32 @@ function safeEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(ha, hb);
 }
 
-export function makeToken(): string {
-  const exp = String(Date.now() + TTL_MS);
-  return `${exp}.${sign(exp)}`;
+// A session opened with a sign-in key (server/login-keys.ts) names that key, so removing the key ends the session.
+// Nothing is enrolled until that module registers its store: an unknown key is never valid.
+let keyEnrolled = (_keyId: string) => false;
+export const setKeyLookup = (lookup: (keyId: string) => boolean) => {
+  keyEnrolled = lookup;
+};
+
+export function makeToken(keyId = ""): string {
+  const expires = String(Date.now() + TTL_MS);
+  const payload = keyId ? `${expires}~${keyId}` : expires;
+  return `${payload}.${sign(payload)}`;
 }
 
-export function tokenValid(tok: string | undefined): boolean {
-  if (!tok) return false;
-  const [exp, mac] = tok.split(".");
-  if (!exp || !mac || !safeEqual(mac, sign(exp))) return false;
-  return Number(exp) > Date.now();
+type Session = { keyId: string };
+function readToken(tok: string | undefined): Session | null {
+  if (!tok) return null;
+  const [payload, mac] = tok.split(".");
+  if (!payload || !mac || !safeEqual(mac, sign(payload))) return null;
+  const [expires, keyId = ""] = payload.split("~");
+  if (!(Number(expires) > Date.now())) return null;
+  return keyId && !keyEnrolled(keyId) ? null : { keyId };
 }
+
+export const tokenValid = (tok: string | undefined): boolean => readToken(tok) !== null;
+/** Only sessions opened with a sign-in key; the public gateway accepts no other kind. */
+export const keyTokenValid = (tok: string | undefined): boolean => !!readToken(tok)?.keyId;
 
 export function cookieFrom(header: string | undefined): string | undefined {
   if (!header) return undefined;

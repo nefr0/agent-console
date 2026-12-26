@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#eeeef2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0b0d" media="(prefers-color-scheme: dark)">
+<title>Sign in - Agent Console</title><link rel="icon" href="/login/static/icon.svg"><link rel="preload" href="/login/static/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/login/static/style.css"></head>
+<body class="login"><main class="login-card">
+<img class="mark" src="/login/static/icon.svg" alt="" width="56" height="56">
+<h1>Agent Console</h1>
+<button type="button" class="btn primary" id="sign-in" disabled>Sign in with passkey</button>
+<p id="err" class="err" role="alert"></p>
+<nav class="login-more" aria-label="Other ways">
+<a href="/login-keys">Set up this device</a>
+<a href="/coder-login">Use Coder sign-in</a>
+</nav>
+</main><script src="/login/static/vendor/simplewebauthn-browser.js"></script><script type="module" src="/login/static/login-key.js"></script></body></html>
