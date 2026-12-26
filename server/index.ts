@@ -838,7 +838,7 @@ app.get("/login.js", (_req, res) => sendPublic(res, "login.js"));
 const gatewayConfig = loadGatewayConfig(PORT);
 if (gatewayConfig) mountKeyLogin(app, gatewayConfig.origin, sameOrigin);
 const LOGIN_ASSET =
-  /^\/(?:style\.css|icon\.svg|login-key\.js|pq-key\.js|vendor\/(?:noble-ml-dsa|simplewebauthn-browser)\.js|fonts\/[\w-]+\.woff2)$/;
+  /^\/(?:style\.css|host-card\.css|icon\.svg|login-key\.js|pq-key\.js|vendor\/(?:noble-ml-dsa|simplewebauthn-browser)\.js|fonts\/[\w-]+\.woff2)$/;
 app.use("/login/static", (req, res) =>
   LOGIN_ASSET.test(req.path) ? sendPublic(res, req.path.slice(1)) : res.status(404).end(),
 );

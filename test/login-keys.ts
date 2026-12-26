@@ -148,7 +148,8 @@ try {
   assert.equal(home.status, 302);
   assert.equal(home.headers.location, "/login?share_text=hi");
   assert.match((await gate("GET", "/login")).body, /Sign in with passkey/);
-  assert.equal((await gate("GET", "/login/static/style.css")).status, 200);
+  for (const sheet of ["style.css", "host-card.css"])
+    assert.equal((await gate("GET", `/login/static/${sheet}`)).status, 200, sheet);
   assert.equal((await gate("GET", "/login/static/app.js")).status, 404);
   const { PASSWORD } = await import("../server/auth.ts");
   for (const [method, url, headers, body] of [
