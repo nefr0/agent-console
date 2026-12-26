@@ -28,11 +28,36 @@ interface NativeModel {
 const aliases = ["sonnet", "opus", "haiku", "fable"];
 const catalogs = new Map<string, NativeModel[]>();
 const refreshing = new Map<string, Promise<boolean>>();
-const snapshotFile = (account: string) =>
+const snapshotFile = (account: string, prefix = "claude-models") =>
   path.join(
     process.env.AGENT_CONSOLE_DATA || path.join(os.homedir(), ".config", "agent-console"),
-    `claude-models-${account}.json`,
+    `${prefix}-${account}.json`,
   );
+// Keep manually verified IDs separate from the snapshot replaced by CLI discovery.
+function extraModels(account: string, native: NativeModel[]): NativeModel[] {
+  let values: unknown;
+  try {
+    values = JSON.parse(fs.readFileSync(snapshotFile(account, "claude-extra-models"), "utf8"));
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(values)) return [];
+  const seen = new Set(native.flatMap((model) => [model.value, model.resolvedModel]));
+  const extra: NativeModel[] = [];
+  for (const value of new Set(values)) {
+    if (typeof value !== "string" || seen.has(value)) continue;
+    const match = /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?$/.exec(value);
+    if (!match) continue;
+    const family = match[1];
+    const version = match.slice(2).filter(Boolean).join(".");
+    extra.push({
+      value,
+      displayName: `${family[0].toUpperCase()}${family.slice(1)} ${version}`,
+      description: "Pinned version",
+    });
+  }
+  return extra;
+}
 function parseModels(raw: unknown): NativeModel[] {
   if (!Array.isArray(raw)) return [];
   return raw
@@ -96,9 +121,11 @@ function modelLabel(model: NativeModel): string {
   return model.value === "default" && name !== model.displayName ? `Default (${name})` : name;
 }
 export function claudeCatalog(account?: string): ClaudeCatalog {
-  const native = nativeModels(normalizeClaudeAccount(account));
+  const selected = normalizeClaudeAccount(account);
+  const native = nativeModels(selected);
+  const options = [...native, ...extraModels(selected, native)];
   const modelDetails: Record<string, ClaudeModelDetail> = {};
-  for (const model of native)
+  for (const model of options)
     modelDetails[model.value] = {
       label: modelLabel(model),
       description: model.description,
@@ -109,7 +136,7 @@ export function claudeCatalog(account?: string): ClaudeCatalog {
     if (modelDetails[target]) modelDetails[alias] ||= modelDetails[target];
   }
   const preferred = aliasTarget("opus", native);
-  const models = native.map((model) => model.value);
+  const models = options.map((model) => model.value);
   return { models, modelDetails, defaultModel: models.includes(preferred) ? preferred : models[0] };
 }
 export function claudeAcceptedModels(account?: string): string[] {
