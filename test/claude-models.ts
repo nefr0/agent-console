@@ -55,6 +55,20 @@ try {
     "Opus",
     "corrupt snapshot uses unversioned fallback",
   );
+  const extras = path.join(scratch, "claude-extra-models-sunny.json");
+  fs.writeFileSync(extras, "invalid");
+  assert.ok(!claudeCatalog().models.includes("claude-opus-5-5"));
+  fs.writeFileSync(
+    extras,
+    JSON.stringify([
+      "claude-opus-5-5",
+      "claude-opus-5-5",
+      "claude-opus-5-6",
+      "claude-sonnet-5",
+      null,
+      "--invalid",
+    ]),
+  );
   const first = refreshClaudeModels();
   assert.equal(refreshClaudeModels("sunny"), first);
   assert.deepEqual(await Promise.all([first, refreshClaudeModels("nefro")]), [true, true]);
@@ -65,6 +79,13 @@ try {
   assert.ok(claudeAcceptedModels().includes("fable"));
   assert.ok(!claudeCatalog().models.includes("fable"));
   assert.deepEqual(claudeCatalog().modelDetails.haiku.efforts, ["low", "medium", "high"]);
+  const pinned = "claude-opus-5-5";
+  assert.deepEqual(claudeCatalog().models.slice(4), [pinned, "claude-sonnet-5"]);
+  assert.equal(claudeCatalog().modelDetails[pinned].label, "Opus 5.5");
+  assert.equal(claudeCatalog().modelDetails["claude-sonnet-5"].label, "Sonnet 5");
+  assert.equal(claudeCatalog().defaultModel, "opus");
+  assert.ok(claudeAcceptedModels().includes(pinned));
+  assert.ok(!claudeAcceptedModels("nefro").includes(pinned));
   const environment = JSON.parse(fs.readFileSync(path.join(scratch, "environment"), "utf8"));
   assert.equal(environment.key, false);
   assert.equal(environment.nested, false);
@@ -88,6 +109,15 @@ try {
     claudeAccount: "sunny",
   });
   assert.equal(args[args.indexOf("--model") + 1], "claude-fable-5-1[1m]");
+  const pinnedArgs = claudeStartArgs({
+    id: "pinned",
+    provider: "claude",
+    model: pinned,
+    mode: "plan",
+    cwd: scratch,
+    claudeAccount: "sunny",
+  });
+  assert.equal(pinnedArgs[pinnedArgs.indexOf("--model") + 1], pinned);
   assert.deepEqual(claudeAdvisorArgs("fable"), ["--advisor", "claude-fable-5-1[1m]"]);
   const requests: string[] = [];
   configureClaude(
