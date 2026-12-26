@@ -1,4 +1,4 @@
-"""Exercise the actual alias snippet through Caddy with an isolated Coder fixture."""
+"""Exercise the actual alias snippet through Caddy with isolated gateway and Coder fixtures."""
 
 import base64
 import hashlib
@@ -22,8 +22,22 @@ LONG = "7070--" + WORKSPACE_HOST_SUFFIX
 
 class CoderFixture(BaseHTTPRequestHandler):
     def do_GET(self):
+        body = json.dumps({"coder": self.headers["Host"]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_POST = do_GET
+
+    def log_message(self, *_args):
+        pass
+
+
+class GatewayFixture(BaseHTTPRequestHandler):
+    def do_GET(self):
         if self.headers.get("Upgrade", "").lower() == "websocket":
-            if self.headers["Host"] != LONG or self.headers.get("Origin") != "https://" + LONG:
+            if self.headers["Host"] != SHORT or self.headers.get("Origin") != "https://" + SHORT:
                 self.send_error(403)
                 return
             key = self.headers["Sec-WebSocket-Key"]
@@ -38,40 +52,17 @@ class CoderFixture(BaseHTTPRequestHandler):
             return
         body = json.dumps(
             {
-                "path": self.path,
-                "host": self.headers["Host"],
-                "forwarded": self.headers.get("X-Forwarded-Host"),
-                "origin": self.headers.get("Origin"),
-                "method": self.command,
-                "body": self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode(),
-            }
-        ).encode()
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header(
-            "Set-Cookie",
-            "fixture=opaque; Domain=.nefro-dev-coder.duckdns.org; Secure; HttpOnly; Path=/",
-        )
-        self.end_headers()
-        self.wfile.write(body)
-
-    do_POST = do_GET
-
-    def log_message(self, *_args):
-        pass
-
-
-class GatewayFixture(BaseHTTPRequestHandler):
-    def do_GET(self):
-        body = json.dumps(
-            {
                 "gateway": self.path,
                 "host": self.headers["Host"],
                 "origin": self.headers.get("Origin"),
                 "proof": self.headers.get("X-Agent-Console-Proxy"),
+                "method": self.command,
+                "cookie": self.headers.get("Cookie"),
+                "body": self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode(),
             }
         ).encode()
         self.send_response(200)
+        self.send_header("Set-Cookie", "fixture=opaque; Secure; HttpOnly; Path=/")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -107,82 +98,42 @@ class ConsoleRouting(unittest.TestCase):
             self.assertEqual(status, 307)
             self.assertEqual(headers["location"], "https://" + SHORT + path)
 
-    def test_api_keeps_path_body_cookie_and_coder_identity(self):
-        status, headers, body = self.request(
-            path="/api/doctor?check=a%2Fb",
-            method="POST",
-            body='{"fixture":true}',
-            headers={"Origin": "https://" + SHORT, "X-Forwarded-Host": "attacker.example"},
-        )
-        self.assertEqual(status, 200)
-        self.assertEqual(
-            json.loads(body),
-            {
-                "path": "/api/doctor?check=a%2Fb",
-                "host": LONG,
-                "forwarded": LONG,
-                "origin": "https://" + LONG,
-                "method": "POST",
-                "body": '{"fixture":true}',
-            },
-        )
-        self.assertIn("Domain=.nefro-dev-coder.duckdns.org", headers["set-cookie"])
-
-    def test_foreign_origin_is_not_promoted_to_trusted_origin(self):
-        for origin in [
-            "https://foreign.example",
-            "https://" + SHORT + ".evil.example",
-            "null",
-            "http://" + SHORT,
+    def test_every_console_request_skips_coder_unchanged(self):
+        origin = "https://" + SHORT
+        for path, cookie, sent_origin in [
+            ("/", None, origin),
+            ("/login?share_text=hi", None, origin),
+            ("/coder-login", None, origin),
+            ("/api/doctor?check=a%2Fb", "__Host-ac_session=1790000000000~key.mac", origin),
+            ("/api/doctor", "coder_session_token=opaque", origin),
+            ("/api/doctor", None, "https://foreign.example"),
+            ("/api/doctor", None, "null"),
         ]:
-            _, _, body = self.request(headers={"Origin": origin})
-            self.assertEqual(json.loads(body)["origin"], origin)
+            headers = {"Origin": sent_origin, "X-Agent-Console-Proxy": "guess"}
+            if cookie:
+                headers["Cookie"] = cookie
+            status, reply, body = self.request(
+                path=path, method="POST", body='{"fixture":true}', headers=headers
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                json.loads(body),
+                {
+                    "gateway": path,
+                    "host": SHORT,
+                    "origin": sent_origin,
+                    "proof": None,
+                    "method": "POST",
+                    "cookie": cookie,
+                    "body": '{"fixture":true}',
+                },
+            )
+            self.assertIn("fixture=opaque", reply["set-cookie"])
 
     def test_other_coder_hosts_use_existing_fallback(self):
         for host in ["other.nefro-dev-coder.duckdns.org", "nefro-dev-coder.duckdns.org"]:
             _, _, body = self.request(host=host)
-            self.assertEqual(json.loads(body)["host"], host)
-
-    def test_key_login_and_key_sessions_skip_coder(self):
-        session = "theme=dark; __Host-ac_session=1790000000000~key.mac"
-        for path, cookie in [
-            ("/login", ""),
-            ("/login?share_text=hi", ""),
-            ("/login/verify", ""),
-            ("/", session),
-            ("/api/doctor", session),
-        ]:
-            _, _, body = self.request(
-                path=path,
-                method="POST",
-                headers={
-                    "Cookie": cookie,
-                    "Origin": "https://" + SHORT,
-                    "X-Agent-Console-Proxy": "guess",
-                },
-            )
-            self.assertEqual(
-                json.loads(body),
-                {"gateway": path, "host": SHORT, "origin": "https://" + SHORT, "proof": None},
-            )
-
-    def test_everything_else_keeps_coder(self):
-        for path, cookie in [
-            ("/", ""),
-            ("/login-keys", ""),
-            ("/loginx", ""),
-            ("/api/login-keys", "coder_session_token=opaque"),
-            ("/", "x__Host-ac_session=1; __Host-ac_session="),
-        ]:
-            _, _, body = self.request(path=path, headers={"Cookie": cookie})
-            self.assertEqual(json.loads(body).get("host"), LONG, (path, cookie))
-
-    def test_coder_login_drops_the_key_session_without_any_upstream(self):
-        status, headers, _ = self.request(
-            path="/coder-login", headers={"Cookie": "__Host-ac_session=1.mac"}
-        )
-        self.assertEqual((status, headers["location"]), (303, "/"))
-        self.assertIn("__Host-ac_session=; Path=/; Max-Age=0;", headers["set-cookie"])
+            self.assertEqual(json.loads(body), {"coder": host})
 
     def test_websocket_upgrade_passes_through(self):
         status, headers, _ = self.request(

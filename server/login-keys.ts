@@ -192,6 +192,9 @@ async function enrollVerify(origin: string, req: express.Request) {
 function removeKey(req: express.Request) {
   const gone = store.keys.find((key) => key.id === req.params.id);
   if (!gone) throw new LoginKeyError(404, "No such key.");
+  // Keys are the only way in from outside, so an empty store would lock everyone out.
+  if (store.keys.length === 1)
+    throw new LoginKeyError(409, "This is the only key. Set up another device first.");
   saveStore({ ...store, keys: store.keys.filter((key) => key !== gone) });
   console.log(`sign-in key removed: ${gone.name}`);
   return { ok: true, keys: publicList() };

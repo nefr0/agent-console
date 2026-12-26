@@ -312,15 +312,15 @@ function banner(t, action) {
   }
 }
 
-// ---------- Coder sign-in ----------
-// Behind Coder, an expired (or revoked) app session turns every request into a redirect to Coder's sign-in page on
-// another site. fetch() cannot follow that, so it fails as "Failed to fetch". Requests go through apiFetch, which
-// notices the redirect; only a top-level reload can sign in again, so offer one and keep the draft across it.
+// ---------- sign-in expiry ----------
+// Without a valid session the console answers 401. Behind Coder every request instead redirects to Coder's sign-in
+// page on another site, which fetch() cannot follow. Requests go through apiFetch, which notices both; only a
+// top-level reload can sign in again, so offer one and keep the draft across it.
 let signedOut = false;
 function needSignIn() {
   if (signedOut) return;
   signedOut = true;
-  banner("Coder sign-in expired.", {
+  banner("Sign-in expired.", {
     label: "Sign in again",
     run: signInAgain,
   });
@@ -331,9 +331,9 @@ function signInAgain() {
 }
 async function apiFetch(url, opts = {}) {
   const r = await fetch(url, { ...opts, redirect: "manual" });
-  if (r.type === "opaqueredirect") {
+  if (r.type === "opaqueredirect" || r.status === 401) {
     needSignIn();
-    throw new Error("Coder sign-in expired. Tap Sign in again, then retry.");
+    throw new Error("Sign-in expired. Tap Sign in again, then retry.");
   }
   return r;
 }
