@@ -6,9 +6,54 @@ The Coder dashboard remains at `https://nefro-dev-coder.duckdns.org/`.
 ## Routing and authentication
 
 DuckDNS resolves the existing domain and wildcard to the VPS. Caddy terminates HTTPS
-with the existing wildcard certificate. The alias routes every path, including `/api/`,
-`/uploads/`, the service worker, and WebSocket upgrades, to Coder at `127.0.0.1:7080`.
-It never proxies directly to the workspace's console port.
+with the existing wildcard certificate. The console has two ways in on this one origin, so
+the PWA, notifications and vault passkeys do not change with the way you sign in:
+
+| Way in | Requests | Path |
+|---|---|---|
+| Key sign-in | `/login`, `/login/*`, and every request with a `__Host-ac_session` cookie | Caddy, then the login gateway in the workspace (`172.17.0.2:7078`) |
+| Coder | everything else | Caddy, then Coder at `127.0.0.1:7080`, then workspace port 7070 |
+
+`/coder-login` drops the key session and returns to the Coder way in. Caddy answers it, so it
+also works when the gateway does not.
+
+## Key sign-in
+
+One passkey prompt at `/login` produces two signatures, and `server/login-keys.ts` requires both:
+
+1. the passkey's own signature, bound to this origin, with fingerprint or face verification;
+2. an ML-DSA-65 (FIPS 204) signature over the first one. The browser derives that private key
+   from the passkey's [PRF output](https://w3c.github.io/webauthn/#prf-extension) for each
+   sign-in and never stores or sends it.
+
+The session is an HMAC-SHA256 cookie that names its key, so removing a key signs out every
+browser that used it. Caddy offers the hybrid `X25519MLKEM768` key exchange by default.
+
+What stays classical: the TLS certificate (no public CA issues post-quantum ones yet), GitHub
+and Coder sign-in, and the passkey's own signature on devices without ML-DSA passkeys.
+
+The login gateway (`server/login-gateway.ts`) binds only the container-bridge address, accepts
+connections only from `peer`, and opens only the sign-in page. Every other request needs a key
+session: the console password and Coder's proxy header do not work there. It is off without
+`~/.config/agent-console/login-gateway.json`:
+
+```json
+{
+  "origin": "https://console.nefro-dev-coder.duckdns.org",
+  "peer": "172.17.0.1",
+  "port": 7078,
+  "mainPort": 7070
+}
+```
+
+`peer` is the VPS as seen from the workspace container. If the container ever gets another
+address than `172.17.0.2`, set `CONSOLE_GATEWAY=<address>:7078` in Caddy's environment file.
+
+To add a device, sign in either way, open **Security > Sign-in keys** (`/login-keys`) and
+choose **Set up this device**. The passkey provider must support PRF; Google Password Manager
+does. Keys are stored in `~/.config/agent-console/login-keys.json` (public halves only).
+
+## Coder sign-in
 
 Coder still owns GitHub SSO, session expiry, owner-only port access, workspace lifecycle,
 and the final connection to Agent Console on workspace port 7070. Console data and
@@ -43,6 +88,7 @@ receives its own app ticket. Do not log callback query parameters or cookies.
 - A stopped or disconnected workspace returns Coder's existing unavailable page.
 - An expired app session returns through the same Coder SSO flow.
 - A missing Coder upstream fails closed with a proxy error.
+- A stopped login gateway answers key sessions with a proxy error; `/coder-login` still works.
 - An already-open old tab may need a reload before its WebSocket uses the alias.
 
 PWA installations, browser notification permission, and push subscriptions belong to
@@ -72,6 +118,8 @@ Old bookmarks and deep links redirect; the new origin does not copy local browse
 Run `node test/console-url.ts` and `CADDY_BIN=/path/to/caddy python3 test/console-url-caddy.py`.
 The Caddy integration suite uses isolated loopback servers and the actual snippet.
 Run the repository suite with `AGENT_CONSOLE_PAGE=12 npm test`.
+
+`node test/login-keys.ts` enrolls and signs in with a real browser and a virtual authenticator.
 
 Verify with real Coder before rollout is complete:
 

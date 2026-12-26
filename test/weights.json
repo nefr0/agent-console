@@ -55,6 +55,7 @@
   "test/issue-draft.ts": 0.2,
   "test/issue-review.ts": 10.4,
   "test/latency.ts": 0.2,
+  "test/login-keys.ts": 6.5,
   "test/model-rate-broker.ts": 4.6,
   "test/model-rate-limit.ts": 2.8,
   "test/monitor-startup.ts": 7.1,

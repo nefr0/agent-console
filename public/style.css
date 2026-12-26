@@ -3840,6 +3840,17 @@ body.login {
   font: var(--fw-reg) var(--f-sm);
 }
 
+.login-more {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--sp-2) var(--sp-4);
+  font: var(--fw-reg) var(--f-sm);
+}
+.login-more a {
+  color: var(--t2);
+}
+
 /* ---------- compact width: sidebar becomes a drawer, panel goes full-bleed ---------- */
 @media (max-width: 760px) {
   main {
