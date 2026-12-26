@@ -966,8 +966,9 @@ const autoUsable = (r) =>
   (accountProvider(r.provider, r.account)?.models?.includes(r.model) ||
     !!accountProvider(r.provider, r.account)?.modelDetails?.[r.model]) &&
   (!r.account || !!claudeAccount(r.account).ready);
-const autoName = (r) =>
-  r.provider === "claude" ? `Claude · ${claudeAccount(r.account).label}` : provLabel(r.provider);
+const providerAccountLabel = (provider, account) =>
+  provider === "claude" ? `Claude · ${claudeAccount(account).label}` : provLabel(provider);
+const autoName = (route) => providerAccountLabel(route.provider, route.account);
 const AUTO_HINT = "Sonnet or Sol medium, on the allowance closest to going unused.";
 const resetClock = (at) =>
   new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -1512,8 +1513,10 @@ function usualThreadDir(list) {
   for (const thread of list) dirs.set(base(thread.cwd), (dirs.get(base(thread.cwd)) || 0) + 1);
   return [...dirs].sort((left, right) => right[1] - left[1])[0]?.[0];
 }
+const threadProviderLabel = (thread) =>
+  providerAccountLabel(thread.provider || "claude", thread.claudeAccount);
 function threadRowTitle(thread) {
-  return `${thread.title}\n${thread.cwd}\n${provLabel(thread.provider)} · ${modelMeta(thread.model).label}${thread.mode === "bypassPermissions" ? " · Bypass" : ""} · ${thread.costMeasured ? `$${thread.cost.toFixed(3)} recorded API-equivalent` : "cost not measured"}`;
+  return `${thread.title}\n${thread.cwd}\n${threadProviderLabel(thread)} · ${modelMeta(thread.model).label}${thread.mode === "bypassPermissions" ? " · Bypass" : ""} · ${thread.costMeasured ? `$${thread.cost.toFixed(3)} recorded API-equivalent` : "cost not measured"}`;
 }
 function threadStatusDot(thread, waiting, unread) {
   // background subagents keep working after the turn ends: show the thread as busy until they finish
@@ -1554,20 +1557,23 @@ function usageResumeNote(usageKey) {
 function threadRowMeta(thread, usualDir, waiting) {
   const meta = el("div", "meta");
   if (base(thread.cwd) !== usualDir) meta.append(el("span", "dir", base(thread.cwd)));
-  meta.append(el("span", "tag", provLabel(thread.provider || "claude")));
+  meta.append(el("span", "tag", threadProviderLabel(thread)));
   if (thread.mode === "bypassPermissions") {
     const tag = el("span", "tag warn");
     tag.title = "Bypass permissions";
     tag.append(icon("shield-off"), el("span", "sr-only", "Bypass"));
     meta.append(tag);
   }
-  if (waiting) meta.append(el("span", "tag question-tag", "Needs input"));
-  if (thread.quotaPaused) meta.append(quotaPauseTag(thread.quotaPaused));
-  else if (thread.usageStop) meta.append(usageLimitTag(thread.usageStop));
   const time = el("time", "", ago(thread.updatedAt));
   time.dateTime = new Date(thread.updatedAt).toISOString();
   meta.append(time);
-  return meta;
+  if (!waiting && !thread.quotaPaused && !thread.usageStop) return meta;
+  const details = el("div", "thread-details");
+  details.append(meta);
+  if (waiting) details.append(el("span", "tag question-tag", "Needs input"));
+  if (thread.quotaPaused) details.append(quotaPauseTag(thread.quotaPaused));
+  else if (thread.usageStop) details.append(usageLimitTag(thread.usageStop));
+  return details;
 }
 function threadRowMore(thread, row) {
   const more = el("button", "btn sm icon ghost row-more");
