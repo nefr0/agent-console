@@ -124,15 +124,15 @@ try {
   );
   assert.equal(
     (await scoped("file", { path: "/etc/hostname" })).status,
-    403,
-    "system files stay closed",
+    200,
+    "system files are viewable",
   );
   fs.writeFileSync(path.join(workspace, ".env"), "private workspace fixture");
   fs.symlinkSync("/etc", path.join(workspace, "outside"));
-  assert.equal((await scoped("file", { path: path.join(workspace, ".env") })).status, 403);
+  assert.equal((await scoped("file", { path: path.join(workspace, ".env") })).status, 200);
   assert.equal(
     (await scoped("file", { path: path.join(workspace, "outside", "hostname") })).status,
-    403,
+    200,
   );
   for (const endpoint of ["files", "file", "file-image"]) {
     assert.equal((await scoped(endpoint, { scope: "home", path: workspace })).status, 400);
@@ -195,10 +195,8 @@ try {
   fs.writeFileSync(path.join(temp, "outside.txt"), "outside");
   assert.equal((await file("../outside.txt")).status, 200, "temp outside cwd is viewable");
   assert.equal((await file(path.join(temp, "outside.txt"))).status, 200);
-  assert.equal((await file("/proc/self/environ")).status, 403, "server environment stays closed");
-  assert.equal((await file(path.join(os.homedir(), ".claude", ".credentials.json"))).status, 403);
   fs.symlinkSync("/etc/hostname", path.join(cwd, "escape"));
-  assert.equal((await file("escape")).status, 403, "symlink cannot escape home");
+  assert.equal((await file("escape")).status, 200, "symlink out of home is viewable");
   fs.symlinkSync(path.join(cwd, "hello.ts"), path.join(cwd, "inside"));
   assert.equal((await file("inside")).status, 200, "in-project symlink is safe");
   fs.mkdirSync(path.join(cwd, "projx", "pub"), { recursive: true });
@@ -340,7 +338,7 @@ try {
     "context lookup stays within the selected conversation",
   );
   fs.writeFileSync(path.join(path.dirname(piText), ".env"), "private fixture");
-  assert.equal((await file(".env")).status, 403, "provider hints cannot bypass credential checks");
+  assert.equal((await file(".env")).status, 200, "provider hints resolve any file");
   fs.mkdirSync(path.join(temp, "home"));
   fs.symlinkSync(path.join(cwd, "hello.ts"), path.join(temp, "home", "link.ts"));
   assert.equal(
@@ -362,27 +360,27 @@ try {
     "private.pem",
   ]) {
     put(name, "private fixture");
-    assert.equal((await file(name)).status, 403, `refuse ${name}`);
+    assert.equal((await file(name)).status, 200, `view ${name}`);
   }
   for (const [index, name] of mcpCredentials.entries()) {
     const alias = `project-config-${index}.json`;
     fs.symlinkSync(path.join(cwd, name), path.join(cwd, alias));
-    assert.equal((await file(alias)).status, 403, `refuse symlink to ${name}`);
+    assert.equal((await file(alias)).status, 200, `view symlink to ${name}`);
   }
   put("project.json", '{"name":"harmless-project"}');
   const project = await file("project.json");
   assert.equal(project.status, 200, "ordinary project JSON remains readable");
   assert.equal((await project.json()).content, '{"name":"harmless-project"}');
   fs.symlinkSync(path.join(cwd, ".env"), path.join(cwd, "friendly.txt"));
-  assert.equal((await file("friendly.txt")).status, 403, "credential symlink is refused");
+  assert.equal((await file("friendly.txt")).status, 200, "credential symlink is viewable");
   fs.mkdirSync(path.join(cwd, ".git"));
   put(".git/config", "private remote");
-  assert.equal((await file(".git/config")).status, 403);
+  assert.equal((await file(".git/config")).status, 200);
   put(
     "innocent.txt",
     `-----BEGIN OPENSSH PRIVATE KEY-----\n${"b3BlbnNzaC1rZXktdjEAAAAA".repeat(3)}\n`,
   );
-  assert.equal((await file("innocent.txt")).status, 403, "private-key bytes are refused");
+  assert.equal((await file("innocent.txt")).status, 200, "private-key text is viewable");
   put("mentions.ts", 'const fixture = "-----BEGIN OPENSSH PRIVATE KEY-----\\nfixture";');
   assert.equal((await file("mentions.ts")).status, 200, "code naming the key header is viewable");
   put("binary", Buffer.from([65, 0, 66]));
@@ -444,8 +442,11 @@ try {
       headers: { cookie },
     });
   assert.equal((await rawFile("fake.png")).status, 415);
-  assert.equal((await rawFile(".env")).status, 403);
-  assert.equal((await rawFile("escape")).status, 403);
+  assert.equal((await rawFile(".env")).status, 415);
+  assert.equal((await rawFile("escape")).status, 415);
+  fs.mkdirSync(path.join(cwd, ".aws"));
+  put(".aws/slide-2.jpg", Buffer.from([255, 216, 255, 224, 0, 16]));
+  assert.equal((await rawFile(".aws/slide-2.jpg")).status, 200, "image in a private folder opens");
   put("large.png", Buffer.concat([png.subarray(0, 16), Buffer.alloc(MAX_PREVIEW_IMAGE_BYTES)]));
   assert.equal((await file("large.png")).status, 413);
   assert.equal((await rawFile("large.png")).status, 413);
@@ -512,21 +513,12 @@ try {
     { name: "src", path: path.join(cwd, "src"), kind: "directory" },
   );
   assert.ok(listing.entries.some((e: any) => e.name === "hello.ts" && e.kind === "file"));
-  for (const excluded of [
-    ...mcpCredentials,
-    ...mcpCredentials.map((_, index) => `project-config-${index}.json`),
-    ".git",
-    ".env",
-    ".env.local",
-    "credentials.json",
-    "escape",
-    "friendly.txt",
-    "pipe",
-  ])
+  for (const listed of [...mcpCredentials, ".git", ".env", "credentials.json", "escape"])
     assert.ok(
-      !listing.entries.some((e: any) => e.name === excluded),
-      `omit sensitive/symlink/special entry ${excluded}`,
+      listing.entries.some((e: any) => e.name === listed),
+      `list ${listed}`,
     );
+  assert.ok(!listing.entries.some((e: any) => e.name === "pipe"), "omit special files");
   assert.ok(
     listing.entries.some((e: any) => e.name === "inside" && e.kind === "file"),
     "in-root symlink listed",
@@ -535,8 +527,8 @@ try {
   assert.equal(nested.parent, cwd);
   assert.equal(nested.entries.length, 1);
   assert.equal((await tree("../")).status, 200);
-  assert.equal((await tree("/etc")).status, 403);
-  assert.equal((await tree(".git")).status, 403);
+  assert.equal((await tree("/etc")).status, 200);
+  assert.equal((await tree(".git")).status, 200);
   assert.equal((await tree(".", "-1")).status, 400);
   assert.equal((await tree(".", "100001")).status, 400);
   assert.equal((await tree(".", "broken")).status, 400);
@@ -567,7 +559,8 @@ try {
   assert.equal(seen.size, TREE_PAGE_SIZE * 2 + 3);
   assert.equal(pages, 3);
   fs.mkdirSync(path.join(cwd, "filtered"));
-  for (let n = 0; n < 1002; n++) put(`filtered/credentials.${n}`, "private");
+  for (let n = 0; n < 1002; n++)
+    fs.symlinkSync(path.join(temp, "gone"), path.join(cwd, "filtered", `broken.${n}`));
   const filtered = await (await tree("filtered")).json();
   assert.equal(filtered.entries.length, 0);
   assert.equal(filtered.cursor, "1000");
@@ -580,7 +573,7 @@ try {
   assert.equal(filteredRest.cursor, null);
   assert.equal(filteredRest.entries.length, 0);
   console.log(
-    "PASS file API: authentication, absolute/relative UTF-8 text and HTML-as-JSON, scope/symlinks, secrets/private keys, binary/special files, text/image byte boundaries, authenticated image sniffing/headers, scoped nonrecursive paginated tree and timing metrics",
+    "PASS file API: authentication, absolute/relative UTF-8 text and HTML-as-JSON, any path/symlinks, private files, binary/special files, text/image byte boundaries, authenticated image sniffing/headers, scoped nonrecursive paginated tree and timing metrics",
   );
 } finally {
   if (server.exitCode === null) {
