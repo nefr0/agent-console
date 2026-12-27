@@ -383,6 +383,7 @@ async function renderByKind(viewer, request, token, stats) {
     viewer.markdownSource = !!request.ref.line;
     renderFile(viewer, file, request.ref, token);
     applyMeta(viewer, file);
+    if (file.truncated) return;
     viewer.edit.hidden = false;
     prepareEdit(viewer, token).catch(() => {});
   }

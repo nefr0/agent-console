@@ -4,7 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { MAX_PREVIEW_IMAGE_BYTES, MAX_VIEW_BYTES, TREE_PAGE_SIZE } from "../server/files.ts";
+import { MAX_VIEW_BYTES, TREE_PAGE_SIZE } from "../server/files.ts";
 import { codexTranslator } from "../server/providers/codex.ts";
 import { piTranslator } from "../server/providers/pi.ts";
 
@@ -388,9 +388,13 @@ try {
   put("invalid-utf8", Buffer.from([0xff, 0xfe]));
   assert.equal((await file("invalid-utf8")).status, 415);
   put("limit.txt", Buffer.alloc(MAX_VIEW_BYTES, 65));
-  assert.equal((await file("limit.txt")).status, 200);
-  put("large.txt", Buffer.alloc(MAX_VIEW_BYTES + 1, 65));
-  assert.equal((await file("large.txt")).status, 413);
+  assert.equal((await (await file("limit.txt")).json()).truncated, false);
+  // Larger text shows its first part, even when the cut splits a character.
+  put("large.txt", Buffer.concat([Buffer.alloc(MAX_VIEW_BYTES - 1, 65), Buffer.from("é end")]));
+  const large = await (await file("large.txt")).json();
+  assert.equal(large.truncated, true);
+  assert.equal(large.bytes, MAX_VIEW_BYTES + 5);
+  assert.equal(large.content, "A".repeat(MAX_VIEW_BYTES - 1));
   if (process.platform !== "win32") {
     execFileSync("mkfifo", [path.join(cwd, "pipe")]);
     assert.equal((await file("pipe")).status, 415, "named pipe cannot block a request");
@@ -447,15 +451,13 @@ try {
   fs.mkdirSync(path.join(cwd, ".aws"));
   put(".aws/slide-2.jpg", Buffer.from([255, 216, 255, 224, 0, 16]));
   assert.equal((await rawFile(".aws/slide-2.jpg")).status, 200, "image in a private folder opens");
-  put("large.png", Buffer.concat([png.subarray(0, 16), Buffer.alloc(MAX_PREVIEW_IMAGE_BYTES)]));
-  assert.equal((await file("large.png")).status, 413);
-  assert.equal((await rawFile("large.png")).status, 413);
-  put(
-    "limit.png",
-    Buffer.concat([png.subarray(0, 16), Buffer.alloc(MAX_PREVIEW_IMAGE_BYTES - 16)]),
-  );
-  assert.equal((await file("limit.png")).status, 200);
-  assert.equal((await rawFile("limit.png")).status, 200);
+  // Images have no size limit: they stream like audio and video.
+  const largePng = Buffer.concat([png.subarray(0, 16), Buffer.alloc(9 << 20, 7)]);
+  put("large.png", largePng);
+  assert.equal((await (await file("large.png")).json()).bytes, largePng.length);
+  const largeRaw = await rawFile("large.png");
+  assert.equal(largeRaw.headers.get("content-length"), String(largePng.length));
+  assert.ok(largePng.equals(Buffer.from(await largeRaw.arrayBuffer())));
 
   // Audio and video: metadata from /api/file (no preview size limit), bytes streamed from /api/file-media with Range.
   const wav = Buffer.concat([

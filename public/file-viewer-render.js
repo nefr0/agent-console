@@ -163,7 +163,7 @@ function syncSourceButton(viewer, label) {
 
 const SVG_PREVIEW_LIMIT = 5 * 1024 * 1024;
 const isSvgFile = (file) =>
-  /\.svg$/i.test(file.path || "") && file.content.length < SVG_PREVIEW_LIMIT;
+  !file.truncated && /\.svg$/i.test(file.path || "") && file.content.length < SVG_PREVIEW_LIMIT;
 
 // The SVG is only ever loaded through <img>, which runs no script and fetches no subresources.
 async function showSvgImage(viewer, file, token) {
@@ -303,7 +303,7 @@ export function renderFile(viewer, file, ref, token) {
   body.style.setProperty("--gutter-ch", String(Math.max(2, String(count).length)));
   const lang = langFromPath(file.path, viewer.content);
   // Bound highlighting work and element count; very large files stay available as plain text.
-  const plain = viewer.content.length > 128 * 1024 || count > 2000;
+  const plain = file.truncated || viewer.content.length > 128 * 1024 || count > 2000;
   const markdown = lang === "markdown" && !plain;
   const svg = isSvgFile(file);
   syncSourceButton(viewer, markdown ? "Markdown" : svg ? "SVG" : "");
@@ -317,13 +317,15 @@ export function renderFile(viewer, file, ref, token) {
     syncZoomControls(viewer);
     return;
   }
-  viewer.status.textContent = statusText(count, plain, lang);
+  viewer.status.textContent = file.truncated
+    ? `First 1 MB of ${(file.bytes / 2 ** 20).toFixed(1)} MB · Plain text`
+    : statusText(count, plain, lang);
   const selected = Math.min(ref.line || 1, count);
   const range = { selected, last: Math.min(ref.endLine || selected, count) };
   viewer.position.textContent = positionText(ref, selected, range.last);
   if (plain) renderPlain(viewer, lines, ref, range, token);
   else renderCode(viewer, lang, ref, range, token);
-  viewer.copy.disabled = false;
+  viewer.copy.disabled = !!file.truncated; // never copy part of a file as the whole
   viewer.wrap.disabled = plain;
   syncZoomControls(viewer);
 }
@@ -342,7 +344,7 @@ export async function renderImage(viewer, url, name, token, signal) {
   if (!response.ok) throw new Error("Could not open this image.");
   const blob = await response.blob(),
     receivedAt = performance.now();
-  if (!/^image\/(png|jpeg|gif|webp)$/.test(blob.type) || blob.size > 5 * 1024 * 1024)
+  if (!/^image\/(png|jpeg|gif|webp)$/.test(blob.type))
     throw new Error("This image format cannot be previewed.");
   if (isStale(viewer, token)) return {};
   viewer.imageObjectUrl = URL.createObjectURL(blob);
