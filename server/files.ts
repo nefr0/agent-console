@@ -38,8 +38,8 @@ function inside(root: string, file: string): boolean {
   );
 }
 
-// This endpoint displays project text, not credential stores. Check both the requested
-// name and the real target so a friendly symlink cannot expose a hidden secret.
+// Credential stores and secrets. Editing, checkpoints and diffs refuse these; the read-only viewer does not.
+// Check both the requested name and the real target so a friendly symlink cannot expose a hidden secret.
 export function sensitive(file: string): boolean {
   const parts = file.split(path.sep).map((part) => part.toLowerCase());
   if (
@@ -60,8 +60,7 @@ export function sensitive(file: string): boolean {
   return [".config", ".local/share/keyrings"].some((dir) => inside(path.join(home, dir), file));
 }
 
-// Beyond the thread folder the viewer reaches the rest of home and temp (screenshots, notes);
-// system paths such as /proc stay closed because they can expose the server's environment.
+// Paths that may be opened for editing: the thread folder, the rest of home and temp, minus secrets.
 export function reachable(root: string, file: string): boolean {
   return (
     !sensitive(file) && [root, os.homedir(), os.tmpdir(), "/tmp"].some((dir) => inside(dir, file))
@@ -78,51 +77,61 @@ function pathExists(file: string) {
 }
 
 // Folders the thread's tool calls worked in (cd targets, edited files), newest first.
-async function contextMatch(cwd: string, requested: string, threadId?: string) {
+async function contextMatch(cwd: string, requested: string, threadId?: string, any = false) {
   if (!threadId) return undefined;
   for (const dir of contextDirs(threadId, cwd)) {
     const child = path.join(dir, requested);
-    if (!sensitive(child) && (await pathExists(child))) return child;
+    if ((any || !sensitive(child)) && (await pathExists(child))) return child;
   }
   return undefined;
 }
 
-async function subfolderHits(cwd: string, requested: string) {
+async function subfolderHits(cwd: string, requested: string, any = false) {
   const hits: string[] = [];
   for (const entry of await readdir(cwd, { withFileTypes: true }).catch(() => [])) {
     if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "node_modules")
       continue;
     const child = path.join(cwd, entry.name, requested);
-    if (!sensitive(child) && (await pathExists(child))) hits.push(child);
+    if ((any || !sensitive(child)) && (await pathExists(child))) hits.push(child);
   }
   return hits;
 }
 
 // Agents often cite paths relative to a subproject they cd'd into (public/render.js while the thread cwd is ~/repos).
 // When a relative path is missing under cwd, accept it if exactly one immediate subfolder holds it.
-async function resolveRelative(cwd: string, requested: string, threadId?: string) {
+async function resolveRelative(cwd: string, requested: string, threadId?: string, any = false) {
   const direct = path.resolve(cwd, requested);
   if (await pathExists(direct)) return direct;
-  const fromContext = await contextMatch(cwd, requested, threadId);
+  const fromContext = await contextMatch(cwd, requested, threadId, any);
   if (fromContext) return fromContext;
-  const hits = await subfolderHits(cwd, requested);
+  const hits = await subfolderHits(cwd, requested, any);
   return hits.length === 1 ? hits[0] : direct;
+}
+
+async function resolveCandidate(cwd: string, requested: string, threadId?: string, any = false) {
+  const expanded = requested.startsWith("~/")
+    ? path.join(os.homedir(), requested.slice(2))
+    : requested;
+  return path.isAbsolute(expanded) || expanded.split("/").includes("..")
+    ? path.resolve(cwd, expanded)
+    : await resolveRelative(cwd, expanded, threadId, any);
 }
 
 export async function scopedPath(cwd: string, requested: string, threadId?: string) {
   const root = await realpath(cwd);
-  const expanded = requested.startsWith("~/")
-    ? path.join(os.homedir(), requested.slice(2))
-    : requested;
-  const candidate =
-    path.isAbsolute(expanded) || expanded.split("/").includes("..")
-      ? path.resolve(cwd, expanded)
-      : await resolveRelative(cwd, expanded, threadId);
+  const candidate = await resolveCandidate(cwd, requested, threadId);
   if (!reachable(path.resolve(cwd), candidate) && !reachable(root, candidate))
     throw new ViewError(403, DENIED);
   const target = await realpath(candidate);
   if (!reachable(root, target)) throw new ViewError(403, DENIED);
   return { root, target, candidate };
+}
+
+// The signed-in owner may view any file the server user can read. Read-only routes only; edits use scopedPath.
+async function viewPath(cwd: string, requested: string, threadId?: string) {
+  const root = await realpath(cwd);
+  const candidate = await resolveCandidate(cwd, requested, threadId, true);
+  return { root, target: await realpath(candidate), candidate };
 }
 
 // Link chain for a requested path (max 8 hops) so the viewer can show what a symlink points to.
@@ -153,26 +162,15 @@ function fileMeta(
   };
 }
 
-async function openScoped(root: string, target: string, directory = false): Promise<FileHandle> {
+function openTarget(target: string, directory = false): Promise<FileHandle> {
   // Nonblocking avoids waiting on pipes; no-follow prevents a swapped final symlink.
-  const handle = await open(
+  return open(
     target,
     fs.constants.O_RDONLY |
       fs.constants.O_NOFOLLOW |
       fs.constants.O_NONBLOCK |
       (directory ? fs.constants.O_DIRECTORY : 0),
   );
-  try {
-    // Verify the opened inode too, closing parent-directory symlink races on Linux.
-    if (process.platform === "linux") {
-      const opened = await realpath(`/proc/self/fd/${handle.fd}`);
-      if (!reachable(root, opened)) throw new ViewError(403, DENIED);
-    }
-    return handle;
-  } catch (error) {
-    await handle.close();
-    throw error;
-  }
 }
 
 function imageType(bytes: Buffer): string | null {
@@ -274,9 +272,6 @@ function decodeText(bytes: Buffer): string {
   }
   if (/[\u0000-\u0008\u000b\u000e-\u001f\u007f]/.test(content))
     throw new ViewError(415, "Only text files can be viewed.");
-  // Needs key body on the next line, so code that only mentions the header (tests, docs) stays viewable.
-  if (/-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----\r?\n[A-Za-z0-9+/=]{40}/.test(content))
-    throw new ViewError(403, "Private keys cannot be previewed.");
   return content;
 }
 
@@ -290,8 +285,8 @@ async function sniffFile(handle: FileHandle, target: string) {
 }
 
 async function readProjectFile(cwd: string, requested: string, binary = false, threadId?: string) {
-  const { root, target, candidate } = await scopedPath(cwd, requested, threadId);
-  const handle = await openScoped(root, target);
+  const { root, target, candidate } = await viewPath(cwd, requested, threadId);
+  const handle = await openTarget(target);
   try {
     const stat = await handle.stat();
     const meta = fileMeta(stat, await linkChain(root, candidate));
@@ -371,7 +366,7 @@ function timing(res: Parameters<RequestHandler>[1], start: number, kind: "file" 
 export type Lookup = (id: string) => { cwd: string; id?: string } | undefined;
 
 // These routes mount after authentication. Every request resolves scope afresh;
-// image URLs stay within the selected thread's real cwd or the fixed repos root.
+// relative paths start from the selected thread's real cwd or the fixed repos root.
 export function viewerScope(query: Record<string, unknown>, lookup: Lookup) {
   if (query.scope !== undefined) {
     if (query.scope !== "repos" || query.thread !== undefined)
@@ -477,7 +472,7 @@ function applyMediaHeaders(
   return { start, end };
 }
 
-// Audio and video for inline players. Same scope and secret rules as the viewer; streamed from the verified descriptor with HTTP Range
+// Audio and video for inline players. Same path rules as the viewer; streamed from the opened descriptor with HTTP Range
 // so phones can seek. Only known media containers (extension + magic bytes) are served, always inline under a locked-down CSP.
 export function fileMedia(lookup: Lookup): RequestHandler {
   return async (req, res) => {
@@ -486,13 +481,13 @@ export function fileMedia(lookup: Lookup): RequestHandler {
     let handle: FileHandle | undefined;
     try {
       const scope = viewerScope(req.query, lookup);
-      const { root, target } = await scopedPath(
+      const { root, target } = await viewPath(
         scope.cwd,
         requestPath(req.query.path),
         scope.threadId,
       );
       assertMediaExtension(target);
-      handle = await openScoped(root, target);
+      handle = await openTarget(target);
       const stat = await handle.stat();
       if (!stat.isFile()) throw new ViewError(415, "Only regular media files can be played.");
       const type = await sniffMedia(handle, target);
@@ -534,16 +529,16 @@ function treeOffset(rawCursor: unknown): number {
   return offset;
 }
 
-async function entryKind(entry: fs.Dirent, child: string, root: string) {
+async function entryKind(entry: fs.Dirent, child: string) {
   let kind: "directory" | "file" | undefined = entry.isDirectory()
     ? "directory"
     : entry.isFile()
       ? "file"
       : undefined;
-  // Symlinks (CLAUDE.md and AGENTS.md in ~/repos) list as their target kind; opening still enforces realpath scope.
+  // Symlinks (CLAUDE.md and AGENTS.md in ~/repos) list as their target kind; broken links are omitted.
   if (!kind && entry.isSymbolicLink()) {
     const real = await realpath(child).catch(() => undefined);
-    if (real && reachable(root, real)) {
+    if (real) {
       const info = await statPath(real).catch(() => undefined);
       kind = info?.isDirectory() ? "directory" : info?.isFile() ? "file" : undefined;
     }
@@ -560,7 +555,7 @@ async function treeEntry(entry: fs.Dirent, child: string, kind: "directory" | "f
   } as TreeEntry;
 }
 
-async function scanTree(dir: fs.Dir, target: string, root: string, offset: number) {
+async function scanTree(dir: fs.Dir, target: string, offset: number) {
   const entries: TreeEntry[] = [];
   let index = 0,
     done = false;
@@ -584,15 +579,14 @@ async function scanTree(dir: fs.Dir, target: string, root: string, offset: numbe
     }
     index++;
     const child = path.join(target, entry.name);
-    if (sensitive(child)) continue;
-    const kind = await entryKind(entry, child, root);
+    const kind = await entryKind(entry, child);
     if (kind) entries.push(await treeEntry(entry, child, kind));
   }
   return { entries, index, done };
 }
 
-async function listTree(root: string, target: string, offset: number) {
-  const handle = await openScoped(root, target, true);
+async function listTree(target: string, offset: number) {
+  const handle = await openTarget(target, true);
   try {
     const dir = await opendir(
       process.platform === "linux" ? `/proc/self/fd/${handle.fd}` : target,
@@ -601,7 +595,7 @@ async function listTree(root: string, target: string, offset: number) {
       },
     );
     try {
-      return await scanTree(dir, target, root, offset);
+      return await scanTree(dir, target, offset);
     } finally {
       await dir.close();
     }
@@ -621,7 +615,7 @@ function encodeSized(result: { bytes: number }) {
 }
 
 // One level only, using Dirent types (stat only for symlinks). Special files
-// are omitted; opening a symlink still enforces realpath scope.
+// are omitted.
 // The cursor counts raw directory entries so filtered entries cannot stall paging.
 export function fileTree(lookup: Lookup): RequestHandler {
   return async (req, res) => {
@@ -629,13 +623,13 @@ export function fileTree(lookup: Lookup): RequestHandler {
     res.setHeader("Cache-Control", "no-store");
     try {
       const scope = viewerScope(req.query, lookup);
-      const { root, target } = await scopedPath(
+      const { root, target } = await viewPath(
         scope.cwd,
         requestPath(req.query.path ?? "."),
         scope.threadId,
       );
       const offset = treeOffset(req.query.cursor);
-      const { entries, index, done } = await listTree(root, target, offset);
+      const { entries, index, done } = await listTree(target, offset);
       const read_ms = timing(res, start, "tree");
       const result = {
         root,

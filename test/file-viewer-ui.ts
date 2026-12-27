@@ -761,11 +761,13 @@ try {
   );
   await close(page);
   await open(page, "System file");
-  assert.match(
-    (await page.locator("#file-viewer-status").textContent()) || "",
-    /outside|not allowed|within|folder|project/i,
+  await page.locator("#file-viewer-code").waitFor({ state: "visible" });
+  assert.ok(
+    ((await page.locator("#file-viewer-code").textContent()) || "").includes(
+      fs.readFileSync("/etc/hostname", "utf8").trim(),
+    ),
+    "system files open",
   );
-  assert.equal(await page.locator("#file-viewer-code").isVisible(), false);
   await close(page);
   await context.route("https://example.com/reference", (route) =>
     route.fulfill({ body: "external fixture", contentType: "text/plain" }),
@@ -780,7 +782,7 @@ try {
   await popup.close();
   assert.deepEqual(errors, []);
   console.log(
-    "PASS file viewer: executable HTML escaped, home-folder files allowed, missing/system errors, external links unchanged",
+    "PASS file viewer: executable HTML escaped, home-folder and system files open, missing errors, external links unchanged",
   );
 
   const workspaceEntry = (p: Page, name: string) =>
@@ -840,10 +842,12 @@ try {
   );
   await close(page);
   await open(page, "System file");
-  assert.match(
-    (await page.locator("#file-viewer-status").textContent()) || "",
-    /outside|not allowed|within|folder|project/i,
-    "system files stay blocked after workspace browsing",
+  await page.locator("#file-viewer-code").waitFor({ state: "visible" });
+  assert.ok(
+    ((await page.locator("#file-viewer-code").textContent()) || "").includes(
+      fs.readFileSync("/etc/hostname", "utf8").trim(),
+    ),
+    "system files open",
   );
   assert.equal(
     new URL(fileRequests.at(-1)!).searchParams.get("thread"),
