@@ -41,6 +41,11 @@ const png = await sharp({ create: { width: 320, height: 200, channels: 4, backgr
   .toBuffer();
 fs.writeFileSync(path.join(cwd, "preview.png"), png);
 fs.writeFileSync(path.join(fixture, "workspace.png"), png);
+// Past the old 5 MB image limit, and past the 1 MB of text shown at once.
+await sharp({ create: { width: 2160, height: 1920, channels: 3, background: "#7e8bd6" } })
+  .png({ compressionLevel: 0 })
+  .toFile(path.join(cwd, "large.png"));
+fs.writeFileSync(path.join(cwd, "large.log"), "0123456789abcde\n".repeat(160 * 1024));
 const svgShape = '<rect width="40" height="20" fill="#7e8bd6"/>';
 fs.writeFileSync(
   path.join(cwd, "viewbox.svg"),
@@ -108,6 +113,8 @@ const links = [
   "[Bash helper](./codex-code-mode-host)",
   "[Nested reference](./scripts/nested.ts)",
   "[Project image](./preview.png)",
+  "[Large image](./large.png)",
+  "[Large log](./large.log)",
   "[SVG viewbox](./viewbox.svg)",
   "[SVG active](./active.svg)",
   "[SVG broken](./broken.svg)",
@@ -624,6 +631,17 @@ try {
   console.log(
     "PASS file viewer zoom: image wheel/dblclick/reset/reopen, code ctrl+=/persist/ctrl+0",
   );
+  assert.ok(fs.statSync(path.join(cwd, "large.png")).size > 5 << 20);
+  await open(page, "Large image");
+  assert.equal(await page.locator("#file-viewer-status").textContent(), "2,160 × 1,920 · Image");
+  await close(page);
+  await open(page, "Large log");
+  assert.equal(
+    await page.locator("#file-viewer-status").textContent(),
+    "First 1 MB of 2.5 MB · Plain text",
+  );
+  assert.ok(await page.getByRole("button", { name: "Copy file" }).isDisabled());
+  await close(page);
   await open(page, "Project audio");
   const audio = page.locator("#file-viewer-code audio.file-viewer-media");
   assert.equal(

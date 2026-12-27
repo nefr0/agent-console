@@ -17,7 +17,6 @@ import type { RequestHandler } from "express";
 import { contextDirs } from "./cwd-hints.ts";
 
 export const MAX_VIEW_BYTES = 1 << 20;
-export const MAX_PREVIEW_IMAGE_BYTES = 5 << 20;
 export const TREE_PAGE_SIZE = 200;
 const TREE_SCAN_SIZE = 1000;
 const MAX_TREE_OFFSET = 100_000;
@@ -246,27 +245,25 @@ const identity = (root: string, target: string) => ({
   name: path.basename(target),
 });
 
-function tooLarge(limit: number) {
-  return new ViewError(413, `The file is too large to preview (maximum ${limit >> 20} MB).`);
-}
-
-async function readWhole(handle: FileHandle, statSize: number, limit: number) {
-  const buffer = Buffer.alloc(Math.min(statSize + 1, limit + 1));
+/** Read up to `limit` bytes; a longer file is cut there. */
+async function readStart(handle: FileHandle, statSize: number, limit: number) {
+  const buffer = Buffer.alloc(Math.min(statSize + 1, limit));
   let size = 0;
   while (size < buffer.length) {
     const { bytesRead } = await handle.read(buffer, size, buffer.length - size, size);
     if (!bytesRead) break;
     size += bytesRead;
   }
-  if (size > limit) throw tooLarge(limit);
   if (size > statSize) throw new ViewError(409, "This file changed while opening. Open it again.");
-  return { buffer, size };
+  return buffer.subarray(0, size);
 }
 
-function decodeText(bytes: Buffer): string {
+function decodeText(bytes: Buffer, truncated: boolean): string {
   let content: string;
   try {
-    content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    content = new TextDecoder("utf-8", { fatal: true }).decode(bytes, {
+      stream: truncated, // the cut may split a character: drop it instead of failing
+    });
   } catch {
     throw new ViewError(415, "Only UTF-8 text files can be viewed.");
   }
@@ -287,6 +284,7 @@ async function sniffFile(handle: FileHandle, target: string) {
 async function readProjectFile(cwd: string, requested: string, binary = false, threadId?: string) {
   const { root, target, candidate } = await viewPath(cwd, requested, threadId);
   const handle = await openTarget(target);
+  let streaming = false;
   try {
     const stat = await handle.stat();
     const meta = fileMeta(stat, await linkChain(root, candidate));
@@ -301,39 +299,32 @@ async function readProjectFile(cwd: string, requested: string, binary = false, t
         bytes: stat.size,
         meta,
       };
-    const limit = media_type ? MAX_PREVIEW_IMAGE_BYTES : MAX_VIEW_BYTES;
-    if (stat.size > limit) throw tooLarge(limit);
     if (binary && !media_type)
       throw new ViewError(415, "Only PNG, JPEG, GIF and WebP images can be previewed.");
     // Metadata does not read the whole image; the authenticated image request does.
-    if (media_type && !binary)
+    if (media_type) {
+      streaming = binary;
       return {
         kind: "image" as const,
         ...identity(root, target),
         media_type,
         bytes: stat.size,
         meta,
+        handle: binary ? handle : undefined, // the caller streams and closes it
       };
-    const { buffer, size } = await readWhole(handle, stat.size, limit);
-    if (media_type)
-      return {
-        kind: "image" as const,
-        ...identity(root, target),
-        media_type,
-        bytes: size,
-        meta,
-        data: buffer.subarray(0, size),
-      };
-    const content = decodeText(buffer.subarray(0, size));
+    }
+    const truncated = stat.size > MAX_VIEW_BYTES;
+    const content = decodeText(await readStart(handle, stat.size, MAX_VIEW_BYTES), truncated);
     return {
       kind: "text" as const,
       ...identity(root, target),
       content,
-      bytes: size,
+      truncated,
+      bytes: stat.size,
       meta,
     };
   } finally {
-    await handle.close();
+    if (!streaming) await handle.close();
   }
 }
 
@@ -382,6 +373,19 @@ export function viewerScope(query: Record<string, unknown>, lookup: Lookup) {
   return { cwd: thread.cwd, threadId: thread.id, params: { thread: String(query.thread) } };
 }
 
+/** Send bytes start..end; the stream owns the descriptor and closes it. */
+function streamFile(
+  res: Parameters<RequestHandler>[1],
+  handle: FileHandle,
+  start: number,
+  end: number,
+) {
+  const stream = handle.createReadStream({ start, end });
+  res.on("close", () => stream.destroy());
+  stream.on("error", () => res.destroy());
+  stream.pipe(res);
+}
+
 export function fileViewer(lookup: Lookup, binary = false): RequestHandler {
   return async (req, res) => {
     const start = performance.now();
@@ -396,11 +400,12 @@ export function fileViewer(lookup: Lookup, binary = false): RequestHandler {
         scope.threadId,
       );
       const read_ms = timing(res, start, "file");
-      if (binary && file.kind === "image" && file.data) {
+      if (binary && file.kind === "image" && file.handle) {
         res.setHeader("Content-Type", file.media_type!);
         res.setHeader("Content-Disposition", "inline");
         res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
-        return void res.send(file.data);
+        res.setHeader("Content-Length", file.bytes);
+        return streamFile(res, file.handle, 0, file.bytes - 1);
       }
       const route =
         file.kind === "image" ? "file-image" : file.kind === "media" ? "file-media" : undefined;
@@ -503,11 +508,8 @@ export function fileMedia(lookup: Lookup): RequestHandler {
         return void res.end();
       }
       res.setHeader("Content-Length", end - start + 1);
-      const stream = handle.createReadStream({ start, end }); // owns the descriptor from here (autoClose)
+      streamFile(res, handle, start, end);
       handle = undefined;
-      res.on("close", () => stream.destroy());
-      stream.on("error", () => res.destroy());
-      stream.pipe(res);
     } catch (error) {
       await handle?.close().catch(() => {});
       const result = failure(error);
