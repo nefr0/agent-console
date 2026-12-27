@@ -2074,6 +2074,16 @@ details[open] > summary .chev {
 .think.live .ico:first-child {
   animation: pulse 1.4s ease-in-out infinite;
 }
+/* Claude sends its reasoning summary only at the end, so until text arrives show just the header, not an empty open box */
+.think.live:has(.think-body:empty) > summary {
+  pointer-events: none;
+}
+.think.live:has(.think-body:empty) .chev {
+  visibility: hidden;
+}
+.think.live .think-body:empty {
+  display: none;
+}
 .think.live .think-body {
   max-height: calc(8 * 1.45em);
   overflow-y: auto;

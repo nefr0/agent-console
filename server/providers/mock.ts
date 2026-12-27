@@ -4,7 +4,7 @@ import type { Agent, AgentCtx, Attachment, Provider, QuestionReply, ThreadSpec }
 // Deterministic fake agent for tests and UI work: no network, no quota. Enabled with AGENT_CONSOLE_MOCK=1.
 //   "slow ..."   streams for ~10s (to test Stop)      "fail ..."  ends the turn with an error
 //   "tool ..."   runs a fake Bash tool call            "agent ..." runs a background subagent with nested activity (~1.6s)
-//   "think: ..." streams thinking summary deltas (~1.7s), then the thinking block, a text reply and the result
+//   "think: ..." streams empty then thinking summary deltas (~2.5s), then the thinking block, a text reply and the result
 //   "todo ..."   adds a todo through the agent tool endpoint, as an agent would
 //   "ctx N ..."  reports the context N% full           anything else is echoed back
 interface MockRun {
@@ -282,12 +282,14 @@ function mockThinkingEvent(run: MockRun, delta: object) {
 
 function mockThinkScript(run: MockRun, reply: string) {
   const chunks = MOCK_THINKING.match(/.{1,16}/g) ?? [];
+  const textAt = 1000; // like Claude: empty deltas first, summary text later
+  mockAt(run, 100, () => mockThinkingEvent(run, { type: "thinking_delta", thinking: "" }));
   chunks.forEach((chunk, index) => {
-    mockAt(run, 100 + 250 * index, () =>
+    mockAt(run, textAt + 250 * index, () =>
       mockThinkingEvent(run, { type: "thinking_delta", thinking: chunk }),
     );
   });
-  const endAt = 100 + 250 * chunks.length;
+  const endAt = textAt + 250 * chunks.length;
   mockAt(run, endAt, () =>
     run.ctx.event({
       type: "assistant",

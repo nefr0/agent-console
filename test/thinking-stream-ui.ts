@@ -209,6 +209,17 @@ try {
     "no horizontal overflow after seeded Codex reload at 390x844",
   );
   await send(mobile, "think: plan it");
+  await mobile.waitForSelector(".msg.think.live");
+  const waiting = await mobile.evaluate(() => {
+    const box = document.querySelector(".msg.think.live")!;
+    const summary = box.querySelector("summary")!;
+    return {
+      text: box.querySelector(".think-body")!.textContent,
+      extra: box.getBoundingClientRect().height - summary.getBoundingClientRect().height,
+      chevron: getComputedStyle(box.querySelector(".chev")!).visibility,
+    };
+  });
+  assert.deepEqual(waiting, { text: "", extra: 0, chevron: "hidden" }, "no empty box before text");
   await mobile.waitForSelector(".msg.think.live[open] .think-body");
   await mobile.waitForFunction(() => {
     const text = document.querySelector(".msg.think.live .think-body")?.textContent ?? "";
