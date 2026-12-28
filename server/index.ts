@@ -1243,9 +1243,10 @@ app.post(
   },
 );
 // Restart button: runs `bin/agent-console restart-when-idle` (waits for running turns, then replaces this process);
-// its idle-restart lock keeps two restarts from overlapping.
-app.post("/restart", sameOrigin, (_req, res) => {
-  spawn(path.join(ROOT, "bin", "agent-console"), ["restart-when-idle"], {
+// its idle-restart lock keeps two restarts from overlapping. { force: true } skips the wait and stops running turns.
+app.post("/restart", sameOrigin, express.json({ limit: "1kb" }), (req, res) => {
+  const args = ["restart-when-idle", ...(req.body?.force === true ? ["--force"] : [])];
+  spawn(path.join(ROOT, "bin", "agent-console"), args, {
     cwd: ROOT,
     detached: true,
     stdio: "ignore",

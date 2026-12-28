@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# agent-console start|stop|restart|deploy [ref]|rollback|restart-when-idle|status|password|url|release [ref] [--repo PATH]|worker-retries [--since D] [--until D] [--json]  (supervise: internal, run by start)
+# agent-console start|stop|restart|deploy [ref] [--force]|rollback|restart-when-idle|status|password|url|release [ref] [--repo PATH]|worker-retries [--since D] [--until D] [--json]  (supervise: internal, run by start)
 # worker-retries: read-only report of live issue workers whose turn ended in error or without a PR, with their retry and premium queue events
 # release: build an immutable release under $AGENT_CONSOLE_HOME/releases/<sha12> (default ~/.local/share/agent-console), print its path
 # deploy: build a release, wait until every thread is idle, then hand the port to a standby server of the new release (restart-when-idle is an alias)
+# --force (deploy, rollback): do not wait for idle; running turns and background subagents are stopped
 # rollback: hand the port back to $AGENT_CONSOLE_HOME/previous. supervise --handoff: internal, run by deploy/rollback.
 set -u
 DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -146,11 +147,12 @@ case "${1:-status}" in
   # redirect the whole subshell: a forked list left holding the caller's stdout makes `... | tail` wait for the restart
   deploy|restart-when-idle|rollback) verb=$1; [ "$verb" = rollback ] || verb=deploy; [ $# -gt 0 ] && shift
          # the claim lock serializes launches until the new run has read the old run's state and written its one-line outcome
+         when="it happens when no thread is running"; case " $* " in *" --force "*) when="forced: running threads are stopped" ;; esac
          ( flock -w 10 9 || { echo "$verb dropped: another deploy command held $RUN/idle-restart.claim for 10 s"; exit 0; }
            (cd "$DIR" && exec setsid nohup node scripts/idle-restart.mjs "$verb" "$@") </dev/null >>"$RUN/idle-restart.log" 2>&1 9>&- &
            pid=$!; res="$RUN/idle-restart.claim-$pid"
            for _ in $(seq 100); do [ -s "$res" ] && break; kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done
-           if [ -s "$res" ]; then echo "$verb: $(cat "$res"); it happens when no thread is running (log: $RUN/idle-restart.log)"; rm -f "$res"
+           if [ -s "$res" ]; then echo "$verb: $(cat "$res"); $when (log: $RUN/idle-restart.log)"; rm -f "$res"
            else echo "$verb dropped: the run (pid $pid) wrote no claim result within 5 s (log: $RUN/idle-restart.log)"; fi
          ) 9>"$RUN/idle-restart.claim" ;;
   status) running && echo "up (pid $(cat "$RUN/pid"))" || echo down ;;

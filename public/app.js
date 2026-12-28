@@ -5996,6 +5996,13 @@ createMenu({
       desc: "Once every thread is idle",
       icon: "power",
     },
+    {
+      value: "force-restart",
+      label: "Force restart…",
+      desc: "Now, stops running threads",
+      icon: "power",
+      tone: "danger",
+    },
   ],
   onSelect: (v) => {
     if (PAGE_LINKS[v]) location.href = $(PAGE_LINKS[v]).href;
@@ -6012,6 +6019,25 @@ $("restart").onclick = async () => {
     r?.ok
       ? "Restart scheduled. It happens once every thread is idle, then this page reloads."
       : "Could not schedule a restart.",
+  );
+};
+$("force-restart").onclick = async () => {
+  const busy = [...state.threads.values()].filter(
+    (thread) => thread.status === "running" || thread.background,
+  ).length;
+  const cost = busy
+    ? `${busy} running thread${busy === 1 ? "" : "s"} will be stopped mid-work and will not resume by themselves.`
+    : "No thread is running.";
+  if (!confirm(`Force restart the server now? ${cost}`)) return;
+  const r = await apiFetch("/restart", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ force: true }),
+  }).catch(() => null);
+  toast(
+    r?.ok
+      ? "Force restart started. The latest version is built first, then the server restarts."
+      : "Could not start a force restart.",
   );
 };
 $("dform").addEventListener("submit", (e) => {

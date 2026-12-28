@@ -1,9 +1,10 @@
 // Deploy a release of agent-console without the server's help (works on any version), run detached by `bin/agent-console deploy`
-// (alias restart-when-idle) or `rollback`; log goes to $RUN/idle-restart.log. Usage: idle-restart.mjs [deploy [ref]|rollback]
+// (alias restart-when-idle) or `rollback`; log goes to $RUN/idle-restart.log. Usage: idle-restart.mjs [deploy [ref]|rollback] [--force]
 //   deploy:   build a release of the source repo first (failure aborts, the old server is untouched), wait until every thread is
 //             idle, point $APP/current at the release and hand the port over: a standby supervisor starts the new server, which
 //             loads its modules and waits; then the old supervisor and server stop and the standby gets `go` (a gap well under 1 s).
 //   rollback: the same handoff to $APP/previous, no build.
+//   --force:  skip the idle wait and stop running turns; also restarts when the target build is already running.
 // Newest wins (#495): a new run reads $RUN/idle-restart.state, SIGTERMs a live older run (it exits unless it is already switching, then
 // the new one queues behind it on idle-restart.lock) and reports the outcome in $RUN/idle-restart.claim-<pid> for the wrapper.
 // Phases: building (no lock) -> queued (blocking on the lock) -> waiting (holds it, waiting for idle) -> switching (flip to exit).
@@ -29,8 +30,10 @@ const RUN = process.env.AGENT_CONSOLE_RUN || path.join(os.homedir(), ".cache", "
 const APP =
   process.env.AGENT_CONSOLE_HOME || path.join(os.homedir(), ".local", "share", "agent-console");
 const PORT = process.env.PORT || "7070";
-const MODE = process.argv[2] === "rollback" ? "rollback" : "deploy";
-const REF = process.argv[3] || "HEAD";
+const FORCE = process.argv.includes("--force");
+const ARGS = process.argv.slice(2).filter((arg) => arg !== "--force");
+const MODE = ARGS[0] === "rollback" ? "rollback" : "deploy";
+const REF = ARGS[1] || "HEAD";
 const CURRENT = path.join(APP, "current");
 const PREVIOUS = path.join(APP, "previous");
 const PID_FILE = path.join(RUN, "pid");
@@ -485,8 +488,10 @@ async function connectWatcher(original) {
 
 async function attemptLoop(target, wantBuild, watcher, original) {
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    await waitIdle(watcher, original);
-    log(`All threads idle (attempt ${attempt}/${MAX_ATTEMPTS}); handing over to ${wantBuild}.`);
+    if (watcher) await waitIdle(watcher, original);
+    log(
+      `${watcher ? "All threads idle" : "Forced, not waiting for idle"} (attempt ${attempt}/${MAX_ATTEMPTS}); handing over to ${wantBuild}.`,
+    );
     setPhase("switching");
     const undo = flip(target);
     const result = await handoffTo(wantBuild, watcher);
@@ -508,6 +513,7 @@ async function main() {
   const wantBuild = path.basename(target);
   const original = readText(PID_FILE); // the baseline is the server running now, not the one at launch
   if (!isServer(original)) return coldStart(target, wantBuild);
+  if (FORCE) return attemptLoop(target, wantBuild, null, original); // no watcher: works even when the server is too stuck to answer
   const watcher = await connectWatcher(original);
   if (watcher.build === wantBuild) give(`Build ${wantBuild} is already running; nothing to do.`, 0);
   // outlast the server's sweep, which ends a hung turn after 30 minutes of silence and hung background work after 135

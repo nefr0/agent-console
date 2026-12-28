@@ -207,6 +207,8 @@ bin/agent-console process control
 
 `bin/agent-console restart-when-idle` — returns immediately, starts a detached watcher. Waits until no thread is running (plus 1.5 s quiet), then stops and starts the server. Browsers reload themselves unless the composer holds a draft (a banner asks first). Use this as the last step of any turn that touches `server/` or `public/`. Never stop/start mid-turn.
 
+`bin/agent-console deploy --force` (More menu: Force restart) — same build and handoff without the idle wait. Running turns and background subagents are stopped.
+
 `bin/agent-console restart` — immediate stop/start (no idle wait).
 
 ## Lean context

@@ -69,7 +69,7 @@ const build = process.argv[2];
 const server = new WebSocketServer({ host: "127.0.0.1", port: Number(process.env.PORT) }, () =>
   fs.writeFileSync(process.env.AGENT_CONSOLE_RUN + "/pid", String(process.pid)));
 server.on("connection", (socket) =>
-  socket.send(JSON.stringify({ t: "hello", build, threads: [], queues: {}, features: { queueEditing: true } })));
+  socket.send(JSON.stringify({ t: "hello", build, threads: JSON.parse(process.env.FAKE_THREADS || "[]"), queues: {}, features: { queueEditing: true } })));
 process.on("SIGTERM", () => process.exit(0));
 `;
   }
@@ -234,6 +234,26 @@ await scenario("a stale state pid is ignored", async (s) => {
   } finally {
     bystander.kill("SIGKILL");
   }
+});
+await scenario("--force replaces a waiting deploy and ignores busy threads", async (s) => {
+  s.env.FAKE_THREADS = JSON.stringify([{ id: "t", status: "running", background: 0 }]);
+  s.verb("deploy", "A");
+  await eventually(() => /Started and answering \(build A\)/.test(s.log()), "A to start");
+  await s.done(s.state().pid);
+  s.verb("deploy", "B");
+  await eventually(() => /Waiting for 1 busy thread/.test(s.log()), "B to wait");
+  const waiting = s.state().pid;
+  assert.match(
+    s.verb("deploy", "B", "--force"),
+    new RegExp(`superseded pid ${waiting} .*forced: running threads are stopped`),
+  );
+  await eventually(() => /Restarted and answering \(build B\)/.test(s.log()), "forced B", 20_000);
+  assert.equal(s.current(), "B");
+  await s.done(s.state().pid);
+  const before = fs.readFileSync(s.file("pid"), "utf8");
+  s.verb("deploy", "B", "--force"); // the running build restarts too
+  await s.done(s.state().pid);
+  assert.notEqual(fs.readFileSync(s.file("pid"), "utf8"), before);
 });
 console.log("idle-restart supersede ok");
 process.exit(0);
