@@ -145,7 +145,10 @@ try {
       return "VmRSS: 8388609 kB\n";
     return (nativeReadFile as any)(file, ...args);
   }) as typeof fs.promises.readFile;
+  let latches = 0;
+  breaker.onLatched(() => latches++);
   await monitor.callback();
+  assert.equal(latches, 1, "The breaker reports that the proxy is gone");
   fs.promises.readFile = nativeReadFile;
   assert.equal(breaker.url(), undefined);
   assert.match(breaker.state().error!, /RSS exceeded/);
