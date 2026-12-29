@@ -968,7 +968,7 @@ function buildRtkSource(cur, saved) {
       "p",
       "note",
       available
-        ? "All local RTK activity. Filtering commands compress output; proxy/bypass only track it."
+        ? `All local RTK activity. Filtering commands compress output; proxy/bypass only track it.${rtk.at ? ` As of ${new Date(rtk.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}.` : ""}`
         : savingsUnavailable,
     ),
   );

@@ -127,31 +127,61 @@ export function backfill(
   fs.writeFileSync(MARK, String(Date.now()));
 }
 
-let rtkCache: { at: number; value: any } | undefined;
-let rtkPending: Promise<any | null> | undefined;
-function rtkGain(): Promise<any | null> {
-  if (rtkCache && Date.now() - rtkCache.at < 60_000) return Promise.resolve(rtkCache.value);
-  if (rtkPending) return rtkPending;
-  rtkPending = new Promise((resolve) => {
+// `rtk gain` scans its whole history, which takes 10-20 s on a busy machine. The last result is kept on disk and served
+// at once while a new scan runs; only a page with no earlier result waits, and never longer than RTK_FIRST_WAIT.
+const RTK_FILE = path.join(DATA_DIR, "rtk-gain.json");
+const RTK_FRESH = 60_000;
+const RTK_TIMEOUT = 60_000;
+const RTK_FIRST_WAIT = 8000;
+type RtkGain = { at: number; value: any };
+let rtkCache: RtkGain | undefined;
+let rtkPending: Promise<void> | undefined;
+
+function storedRtkGain(): RtkGain | undefined {
+  try {
+    const saved = JSON.parse(fs.readFileSync(RTK_FILE, "utf8"));
+    if (Number.isFinite(saved?.at) && Array.isArray(saved.value?.daily)) return saved;
+  } catch {}
+}
+
+function refreshRtkGain(): Promise<void> {
+  rtkPending ??= new Promise<void>((resolve) => {
     execFile(
       "rtk",
       ["gain", "-f", "json", "--daily"],
-      { timeout: 8000, env: { ...process.env, RTK_TELEMETRY_DISABLED: "1" } },
+      { timeout: RTK_TIMEOUT, env: { ...process.env, RTK_TELEMETRY_DISABLED: "1" } },
       (err, stdout) => {
-        let value = null;
-        if (!err)
-          try {
-            const parsed = JSON.parse(stdout);
-            if (Array.isArray(parsed?.daily)) value = parsed;
-          } catch {}
-        if (value) rtkCache = { at: Date.now(), value };
-        resolve(value);
+        try {
+          const value = err ? null : JSON.parse(stdout);
+          if (Array.isArray(value?.daily)) {
+            rtkCache = { at: Date.now(), value };
+            fs.writeFileSync(RTK_FILE, JSON.stringify(rtkCache), { mode: 0o600 });
+          }
+        } catch {}
+        resolve();
       },
     );
   }).finally(() => {
     rtkPending = undefined;
   });
   return rtkPending;
+}
+
+async function rtkGain(): Promise<RtkGain | undefined> {
+  rtkCache ??= storedRtkGain();
+  if (rtkCache && Date.now() - rtkCache.at < RTK_FRESH) return rtkCache;
+  const refresh = refreshRtkGain();
+  if (!rtkCache) {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      refresh,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, RTK_FIRST_WAIT);
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+  return rtkCache;
 }
 
 export async function dashboard(from: number, to: number) {
@@ -167,8 +197,9 @@ export async function dashboard(from: number, to: number) {
       .map(({ cumulative, session, eventId, ...row }) => row), // durable baselines stay server-side
     rtk: rtk
       ? {
-          summary: rtk.summary,
-          daily: (rtk.daily ?? []).filter(
+          at: rtk.at,
+          summary: rtk.value.summary,
+          daily: rtk.value.daily.filter(
             (d: any) => Date.parse(d.date) + 86_400_000 > from && Date.parse(d.date) <= to,
           ),
         }
