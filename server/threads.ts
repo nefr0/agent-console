@@ -150,7 +150,7 @@ export interface Thread {
   disposable?: 1; // removed once its turn ends (window opener pings); hidden from the Threads lane meanwhile
   archived?: number; // when it was archived: it leaves the working list until unarchived or sent to again
   quotaPaused?: { provider: string; windowLabel: string; resetsAt: number }; // paused due to quota exhaustion; auto-resumes late in a later window (see resumeDue)
-  connectionRetry?: { attempt: number; at: number }; // the model API was unreachable: when the next resume is due
+  connectionRetry?: { attempt: number; at: number; compact?: string }; // the model API was unreachable: when the next resume is due; `compact` = redo /compact with these instructions
   schedule?: { task: string; run: string }; // a scheduled task's run: the sidebar files it under its task
   issueRun?: IssueRun; // started by window-dispatch for a GitHub issue
   allowedTools?: string[]; // Claude tools approved with "Allow for this thread"; survives restarts
@@ -655,6 +655,7 @@ interface Live {
   interrupting?: NodeJS.Timeout; // Stop asked the harness to end the turn; swallow events until its result
   rewarm?: boolean; // start a warm replacement once this process has exited
   compactConfirmed?: boolean;
+  compactInstructions?: string;
   compactWait?: NodeJS.Timeout;
   spawnAt?: number; // process lifecycle for turn timing: spawn -> first process output, and why it ended
   readyAt?: number;
@@ -1170,7 +1171,7 @@ export class Threads {
         return;
       }
       try {
-        this.compact(t.id);
+        this.compact(t.id, "", true);
       } catch {
         this.touch(t);
       } // consume failed attempts; never create a paid retry loop
@@ -2550,12 +2551,14 @@ export class Threads {
     const { event } = flow;
     const attempt = (thread.connectionRetry?.attempt ?? 0) + 1;
     this.clearConnectionRetry(thread);
-    if (!event.is_error || flow.compacting || thread.status !== "idle") return false;
+    if (!event.is_error || thread.status !== "idle") return false;
     if (thread.archived || thread.schedule || thread.issueRun || thread.disposable) return false;
     const text = [event.result, resultError(event, failure)]
       .filter((part) => typeof part === "string")
       .join("\n");
     if (!isConnectionError(text)) return false;
+    const compact = this.live.get(thread.id)?.compactInstructions;
+    if (flow.compacting && compact === undefined) return false;
     if (attempt > MAX_CONNECTION_RETRIES) {
       this.publish(thread.id, {
         type: "console_error",
@@ -2565,6 +2568,7 @@ export class Threads {
     }
     const delay = connectionRetryDelay(attempt);
     thread.connectionRetry = { attempt, at: Date.now() + delay };
+    if (flow.compacting) thread.connectionRetry.compact = compact;
     this.publish(thread.id, {
       type: "console_error",
       text: `Connection failed. Retrying in ${delay / 1000} s (attempt ${attempt} of ${MAX_CONNECTION_RETRIES}).`,
@@ -2582,6 +2586,8 @@ export class Threads {
         // A process started with a proxy address that is gone can never reconnect, whatever still runs in its background
         this.recycleRouting(thread.id, true);
         try {
+          const { compact } = thread.connectionRetry;
+          if (compact !== undefined) return this.compact(thread.id, compact);
           this.send(thread.id, CONNECTION_RETRY_PROMPT, { auto: "connection-retry" });
         } catch (error: any) {
           this.publish(thread.id, {
@@ -2594,6 +2600,20 @@ export class Threads {
     );
     timer.unref();
     this.connectionTimers.set(thread.id, timer);
+  }
+
+  /** The proxy is gone for good: fail compactions that still use it now, so a retry can start without it. Claude would retry the dead address for minutes. */
+  proxyLatched() {
+    for (const [id, live] of [...this.live]) {
+      const thread = this.threads.get(id);
+      if (thread?.operation !== "compact" || !live.proxyUrl || live.compactConfirmed) continue;
+      this.onEvent(thread, {
+        type: "result",
+        subtype: "error",
+        is_error: true,
+        result: "API Error: Connection refused (the Headroom proxy stopped)",
+      });
+    }
   }
 
   private clearConnectionRetry(thread: Thread) {
@@ -2858,7 +2878,8 @@ export class Threads {
     return `${PROVIDERS.get(thread.provider)?.label}: ${thread.model} · effort ${thread.effort || "default"} · ${thread.operation === "compact" ? "compacting" : thread.status}${used != null ? ` · ${used.toLocaleString()} context tokens` : ""}`;
   }
 
-  compact(id: string, instructions = "") {
+  // `automatic`: an idle compaction, never retried because the cache it relies on may have expired by then
+  compact(id: string, instructions = "", automatic = false) {
     const t = this.threads.get(id);
     if (!t) throw new Error("Unknown thread");
     if (t.provider === "codex" && instructions)
@@ -2884,6 +2905,7 @@ export class Threads {
       throw new Error("This agent does not support context compaction.");
     }
     live.compactConfirmed = false;
+    if (!automatic) live.compactInstructions = instructions;
     t.operation = "compact";
     t.status = "running";
     this.publish(id, {

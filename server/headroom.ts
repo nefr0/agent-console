@@ -26,6 +26,7 @@ let attempts = 0;
 let generation = 0;
 let active = false;
 let latched = false;
+let latchListener: (() => void) | undefined;
 let timer: NodeJS.Timeout | undefined;
 let lastError: string | undefined;
 let starting: Promise<void> | undefined;
@@ -300,6 +301,7 @@ async function check(epoch: number) {
         diagnostic("breaker", { reason });
         recordSnapshot(p.pid, "breaker", sample.rssBytes);
         terminate(p);
+        latchListener?.();
         return;
       }
     }
@@ -316,6 +318,7 @@ async function check(epoch: number) {
     latched = true;
     lastError = "Headroom disabled: three launch attempts exhausted";
     diagnostic("breaker", { reason: 3 });
+    latchListener?.();
     return;
   }
   spawnProxy();
@@ -362,6 +365,10 @@ export const headroom = {
   attachProfile(store: HeadroomProfileStore | undefined, port: number) {
     profileStore = store;
     profilePort = port;
+  },
+  /** Calls back when a breaker stops the proxy until the next server start. */
+  onLatched(listener: () => void) {
+    latchListener = listener;
   },
   async start() {
     if (!enabled()) {

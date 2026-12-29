@@ -25,6 +25,7 @@ const { CONNECTION_RETRY_PROMPT } = await import(
 );
 const contexts = new Map<string, any>();
 const sent: string[] = [];
+const compactions: string[] = [];
 let starts = 0;
 PROVIDERS.set("retry-fixture", {
   id: "retry-fixture",
@@ -41,6 +42,9 @@ PROVIDERS.set("retry-fixture", {
       alive: true,
       send(text: string) {
         sent.push(text);
+      },
+      compact(instructions: string) {
+        compactions.push(instructions);
       },
       interrupt() {},
       abort() {},
@@ -111,6 +115,36 @@ try {
   before = starts;
   mock.timers.tick(5_000);
   assert.equal(starts, before + 1, "a dead proxy address gets a fresh process despite background");
+
+  const compacting = start("compaction");
+  emit(compacting.id, { type: "result", subtype: "success" });
+  threads.compact(compacting.id, "keep names");
+  before = retries();
+  fail(compacting.id, `Error during compaction: ${REFUSED}`);
+  assert.equal(threads.get(compacting.id).operation, undefined);
+  mock.timers.tick(5_000);
+  assert.deepEqual(compactions, ["keep names", "keep names"], "a failed compaction runs again");
+  assert.equal(threads.get(compacting.id).operation, "compact");
+  assert.equal(retries(), before, "a compaction retry sends no continue prompt");
+
+  (threads as any).live.get(compacting.id).proxyUrl = "http://127.0.0.1:1";
+  threads.proxyLatched();
+  before = starts;
+  mock.timers.tick(10_000);
+  assert.equal(compactions.length, 3, "a dead proxy restarts the compaction, second wait 10 s");
+  assert.equal(starts, before + 1, "on a fresh process");
+  threads.proxyLatched();
+  assert.equal(threads.get(compacting.id).status, "running", "a direct compaction is left alone");
+  emit(compacting.id, { type: "system", subtype: "compact_boundary" });
+  emit(compacting.id, { type: "result", subtype: "success" });
+  assert.equal(threads.get(compacting.id).connectionRetry, undefined);
+  mock.timers.tick(3_600_000);
+  assert.equal(compactions.length, 3, "success ends the retries");
+
+  threads.compact(compacting.id, "", true);
+  fail(compacting.id);
+  mock.timers.tick(3_600_000);
+  assert.equal(compactions.length, 4, "an automatic idle compaction is never retried");
   console.log("PASS connection failures retry with exponential backoff");
 } catch (error) {
   console.error(error);
