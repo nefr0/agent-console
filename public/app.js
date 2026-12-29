@@ -4010,6 +4010,7 @@ const AUTO_NOTES = {
   brain: "Reminder sent: save anything durable to the shared brain.",
   continue: "Auto-continued: the agent announced a next step without doing it.",
   subagent: "Background subagent finished. Its result was sent to the agent.",
+  "connection-retry": "Connection failed. Asked the agent to continue where it left off.",
 };
 
 function existingQuestionCard(id) {

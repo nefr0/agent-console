@@ -24,6 +24,12 @@ import {
   snapshot,
 } from "./checkpoints.ts";
 import { CONSOLE_COMMANDS, commandList, parseCommand } from "./commands.ts";
+import {
+  CONNECTION_RETRY_PROMPT,
+  connectionRetryDelay,
+  isConnectionError,
+  MAX_CONNECTION_RETRIES,
+} from "./connection-retry.ts";
 import { recentPreamble, replayPreamble } from "./export.ts";
 import { headroom } from "./headroom.ts";
 import { HistoryIndex } from "./history.ts";
@@ -144,6 +150,7 @@ export interface Thread {
   disposable?: 1; // removed once its turn ends (window opener pings); hidden from the Threads lane meanwhile
   archived?: number; // when it was archived: it leaves the working list until unarchived or sent to again
   quotaPaused?: { provider: string; windowLabel: string; resetsAt: number }; // paused due to quota exhaustion; auto-resumes late in a later window (see resumeDue)
+  connectionRetry?: { attempt: number; at: number }; // the model API was unreachable: when the next resume is due
   schedule?: { task: string; run: string }; // a scheduled task's run: the sidebar files it under its task
   issueRun?: IssueRun; // started by window-dispatch for a GitHub issue
   allowedTools?: string[]; // Claude tools approved with "Allow for this thread"; survives restarts
@@ -370,7 +377,7 @@ function sanitizeQueued(items: Queued[]): Queued[] {
 }
 
 type SendOptions = {
-  auto?: "brain" | "subagent" | "quota-resume" | "continue";
+  auto?: "brain" | "subagent" | "quota-resume" | "continue" | "connection-retry";
   attachments?: unknown;
   mode?: "steer" | "queue";
   delivery?: "queued";
@@ -966,6 +973,7 @@ export class Threads {
   private live = new Map<string, Live>();
   private turns = new Map<string, TurnState>(); // the turn in flight, per thread
   private continueArmed = new Set<string>(); // threads whose newest turn came from the user: one auto-continue allowed
+  private connectionTimers = new Map<string, NodeJS.Timeout>();
   // Replaying every Claude log takes a few hundred ms; only a finished turn needs the baselines, so boot leaves it to warmAccounting()
   private restoredAccounting?: SessionAccounting;
   private get accounting() {
@@ -1008,6 +1016,8 @@ export class Threads {
     this.loadCosts();
     this.loadQueues();
     this.purgeDisposable();
+    for (const thread of this.threads.values())
+      if (thread.connectionRetry) this.armConnectionRetry(thread);
   }
 
   // Boot safety net: a disposable thread outliving its turn (crash before removal) is dropped.
@@ -1504,6 +1514,7 @@ export class Threads {
     else delete t.archived;
     // Clearing quotaPaused on archive prevents stale resume on unarchive
     if (archived) delete t.quotaPaused;
+    if (archived) this.clearConnectionRetry(t);
     if (archived) this.dropPendingInput(id);
     if (archived && this.live.get(id)?.warm) this.kill(id, "archive");
     this.refreshIdleCompaction(t);
@@ -1774,6 +1785,7 @@ export class Threads {
   remove(id: string) {
     if (!safeId(id) || !this.threads.has(id)) return;
     this.cancelQuestions(id, true);
+    this.clearConnectionRetry(this.threads.get(id)!);
     this.kill(id, "remove");
     this.queues.delete(id);
     this.emitQueue(id);
@@ -2451,7 +2463,7 @@ export class Threads {
     thread.lastRun = { ...thread.lastRun, duration_ms: flow.event.duration_ms };
     // a message that arrived just as the turn ended starts the next one straight away: Claude says so in queued_turn_count
     thread.status = Number(flow.event.queued_turn_count) > 0 ? "running" : "idle";
-    this.notifyTurnEnd(thread, flow);
+    if (!this.noteConnectionFailure(thread, flow, failure)) this.notifyTurnEnd(thread, flow);
     this.touch(thread);
     this.recycleRouting(thread.id);
     brainCommit(); // agents may have written wiki pages this turn; keep the shared brain's git history current
@@ -2531,6 +2543,63 @@ export class Threads {
       resetsAt: window.resetsAt,
     };
     this.touch(thread);
+  }
+
+  // The model API was unreachable: resume the turn later instead of leaving it failed. Scheduled and issue runs have their own retries.
+  private noteConnectionFailure(thread: Thread, flow: EventFlow, failure?: string): boolean {
+    const { event } = flow;
+    const attempt = (thread.connectionRetry?.attempt ?? 0) + 1;
+    this.clearConnectionRetry(thread);
+    if (!event.is_error || flow.compacting || thread.status !== "idle") return false;
+    if (thread.archived || thread.schedule || thread.issueRun || thread.disposable) return false;
+    const text = [event.result, resultError(event, failure)]
+      .filter((part) => typeof part === "string")
+      .join("\n");
+    if (!isConnectionError(text)) return false;
+    if (attempt > MAX_CONNECTION_RETRIES) {
+      this.publish(thread.id, {
+        type: "console_error",
+        text: `Still no connection after ${MAX_CONNECTION_RETRIES} retries. Send a message to try again.`,
+      });
+      return false;
+    }
+    const delay = connectionRetryDelay(attempt);
+    thread.connectionRetry = { attempt, at: Date.now() + delay };
+    this.publish(thread.id, {
+      type: "console_error",
+      text: `Connection failed. Retrying in ${delay / 1000} s (attempt ${attempt} of ${MAX_CONNECTION_RETRIES}).`,
+    });
+    this.armConnectionRetry(thread);
+    return true;
+  }
+
+  private armConnectionRetry(thread: Thread) {
+    clearTimeout(this.connectionTimers.get(thread.id));
+    const timer = setTimeout(
+      () => {
+        this.connectionTimers.delete(thread.id);
+        if (this.closed || !thread.connectionRetry || thread.status !== "idle") return;
+        // A process started with a proxy address that is gone can never reconnect, whatever still runs in its background
+        this.recycleRouting(thread.id, true);
+        try {
+          this.send(thread.id, CONNECTION_RETRY_PROMPT, { auto: "connection-retry" });
+        } catch (error: any) {
+          this.publish(thread.id, {
+            type: "console_error",
+            text: `Could not retry after the connection failure: ${error.message}`,
+          });
+        }
+      },
+      Math.max(0, thread.connectionRetry!.at - Date.now()),
+    );
+    timer.unref();
+    this.connectionTimers.set(thread.id, timer);
+  }
+
+  private clearConnectionRetry(thread: Thread) {
+    clearTimeout(this.connectionTimers.get(thread.id));
+    this.connectionTimers.delete(thread.id);
+    delete thread.connectionRetry;
   }
 
   // A /compact turn reports how it went; without compact_boundary it counts as failed
@@ -2875,7 +2944,7 @@ export class Threads {
     this.publish(threadId, userInputEvent(text, opts, attachments));
     this.touch(thread);
     if (live.held) this.release(thread, live); // a warm agent's start-up events, after the message as on a cold start
-    if (opts.auto) this.notificationTurns.delete(threadId);
+    if (opts.auto && opts.auto !== "connection-retry") this.notificationTurns.delete(threadId);
     else this.notificationTurns.add(threadId);
     this.checkpoints.start(thread);
     try {
@@ -3030,7 +3099,8 @@ export class Threads {
   private beginTurn(thread: Thread, opts: SendOptions) {
     delete thread.usageStop;
     if (!opts.auto) delete thread.archived; // writing to an archived thread puts it back to work (touch below persists it)
-    this.recycleRouting(thread.id);
+    if (opts.auto !== "connection-retry") this.clearConnectionRetry(thread);
+    this.recycleRouting(thread.id, headroom.state().latched); // a latched proxy stays down
     let live = this.live.get(thread.id);
     if (live?.interrupting) {
       this.kill(thread.id, "stop");
@@ -3354,6 +3424,7 @@ export class Threads {
     live?.taskTools?.clear();
     if (!t) return;
     this.cancelQuestions(id, true);
+    this.clearConnectionRetry(t);
     t.idleCompactionConsumedAt = t.lastUserActivityAt;
     this.idleCompactionTimers.cancel(id);
     delete t.idleCompactionDueAt;
@@ -3415,13 +3486,14 @@ export class Threads {
     return live.recycleRouting || (!!live.proxyUrl && live.proxyUrl !== headroom.url());
   }
 
-  private recycleRouting(id: string) {
+  // `force` gives up background tasks too: their process cannot reach the model any more.
+  private recycleRouting(id: string, force = false) {
     const live = this.live.get(id),
       t = this.threads.get(id);
     if (!live || !t || !this.staleRouting(live)) return false;
     live.recycleRouting = true;
     // Background subagents and running turns retain their process until they finish.
-    if (t.status !== "idle" || t.background || t.operation) return false;
+    if (t.status !== "idle" || (t.background && !force) || t.operation) return false;
     this.kill(id, "stale-proxy-routing");
     return true;
   }
@@ -3553,6 +3625,7 @@ export class Threads {
   shutdown() {
     this.closed = true;
     this.idleCompactionTimers.shutdown();
+    for (const timer of this.connectionTimers.values()) clearTimeout(timer);
     for (const id of [...this.live.keys()]) this.kill(id, "shutdown");
   }
 }
