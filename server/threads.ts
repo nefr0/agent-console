@@ -2602,20 +2602,6 @@ export class Threads {
     this.connectionTimers.set(thread.id, timer);
   }
 
-  /** The proxy is gone for good: fail compactions that still use it now, so a retry can start without it. Claude would retry the dead address for minutes. */
-  proxyLatched() {
-    for (const [id, live] of [...this.live]) {
-      const thread = this.threads.get(id);
-      if (thread?.operation !== "compact" || !live.proxyUrl || live.compactConfirmed) continue;
-      this.onEvent(thread, {
-        type: "result",
-        subtype: "error",
-        is_error: true,
-        result: "API Error: Connection refused (the Headroom proxy stopped)",
-      });
-    }
-  }
-
   private clearConnectionRetry(thread: Thread) {
     clearTimeout(this.connectionTimers.get(thread.id));
     this.connectionTimers.delete(thread.id);
@@ -3122,7 +3108,8 @@ export class Threads {
     delete thread.usageStop;
     if (!opts.auto) delete thread.archived; // writing to an archived thread puts it back to work (touch below persists it)
     if (opts.auto !== "connection-retry") this.clearConnectionRetry(thread);
-    this.recycleRouting(thread.id, headroom.state().latched); // a latched proxy stays down
+    const proxy = headroom.state();
+    this.recycleRouting(thread.id, proxy.latched && !proxy.direct); // a latched proxy stays down
     let live = this.live.get(thread.id);
     if (live?.interrupting) {
       this.kill(thread.id, "stop");

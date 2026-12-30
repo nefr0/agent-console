@@ -127,24 +127,16 @@ try {
   assert.equal(threads.get(compacting.id).operation, "compact");
   assert.equal(retries(), before, "a compaction retry sends no continue prompt");
 
-  (threads as any).live.get(compacting.id).proxyUrl = "http://127.0.0.1:1";
-  threads.proxyLatched();
-  before = starts;
-  mock.timers.tick(10_000);
-  assert.equal(compactions.length, 3, "a dead proxy restarts the compaction, second wait 10 s");
-  assert.equal(starts, before + 1, "on a fresh process");
-  threads.proxyLatched();
-  assert.equal(threads.get(compacting.id).status, "running", "a direct compaction is left alone");
   emit(compacting.id, { type: "system", subtype: "compact_boundary" });
   emit(compacting.id, { type: "result", subtype: "success" });
   assert.equal(threads.get(compacting.id).connectionRetry, undefined);
   mock.timers.tick(3_600_000);
-  assert.equal(compactions.length, 3, "success ends the retries");
+  assert.equal(compactions.length, 2, "success ends the retries");
 
   threads.compact(compacting.id, "", true);
   fail(compacting.id);
   mock.timers.tick(3_600_000);
-  assert.equal(compactions.length, 4, "an automatic idle compaction is never retried");
+  assert.equal(compactions.length, 3, "an automatic idle compaction is never retried");
   console.log("PASS connection failures retry with exponential backoff");
 } catch (error) {
   console.error(error);

@@ -11,6 +11,7 @@ type Event =
   | "stop"
   | "resource"
   | "breaker"
+  | "direct"
   | "output"
   | "snapshot";
 const EVENTS = new Set([
@@ -20,6 +21,7 @@ const EVENTS = new Set([
   "stop",
   "resource",
   "breaker",
+  "direct",
   "output",
   "snapshot",
 ]);
