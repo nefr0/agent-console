@@ -300,7 +300,6 @@ try {
   console.warn("Headroom profile storage is unavailable.");
 }
 headroom.attachProfile(headroomProfile, PORT);
-headroom.onLatched(() => threads.proxyLatched());
 boot.mark("sqlite-stores");
 setInterval(() => threads.sweep(), 60_000).unref();
 startToolPriority(); // tool commands below agents and this server: busy tests never delay a turn

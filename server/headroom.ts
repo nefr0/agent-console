@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { diagnostic, ResourceGuard, resource } from "./headroom-diagnostics.ts";
+import { serveDirect } from "./headroom-fallback.ts";
 import {
   type HeadroomProfileStore,
   ingestOtlp,
@@ -26,7 +27,7 @@ let attempts = 0;
 let generation = 0;
 let active = false;
 let latched = false;
-let latchListener: (() => void) | undefined;
+let direct: ReturnType<typeof serveDirect> | undefined; // set once latched
 let timer: NodeJS.Timeout | undefined;
 let lastError: string | undefined;
 let starting: Promise<void> | undefined;
@@ -301,7 +302,7 @@ async function check(epoch: number) {
         diagnostic("breaker", { reason });
         recordSnapshot(p.pid, "breaker", sample.rssBytes);
         terminate(p);
-        latchListener?.();
+        direct = serveDirect(PORT);
         return;
       }
     }
@@ -318,7 +319,7 @@ async function check(epoch: number) {
     latched = true;
     lastError = "Headroom disabled: three launch attempts exhausted";
     diagnostic("breaker", { reason: 3 });
-    latchListener?.();
+    direct = serveDirect(PORT);
     return;
   }
   spawnProxy();
@@ -366,10 +367,6 @@ export const headroom = {
     profileStore = store;
     profilePort = port;
   },
-  /** Calls back when a breaker stops the proxy until the next server start. */
-  onLatched(listener: () => void) {
-    latchListener = listener;
-  },
   async start() {
     if (!enabled()) {
       if (process.env.ANTHROPIC_BASE_URL?.replace(/\/+$/, "") === URL_)
@@ -396,6 +393,8 @@ export const headroom = {
     if (timer) clearTimeout(timer);
     timer = undefined;
     if (child) stopping = terminate(child); // Never terminate an external proxy.
+    direct?.close();
+    direct = undefined;
     healthy = false;
     diagnostic("stop");
     return stopping;
@@ -424,6 +423,7 @@ export const headroom = {
   },
   state: () => ({
     latched,
+    direct: !!direct?.listening(), // latched, but its address still works, without compression
     enabled: enabled(),
     running: enabled() && active && !latched && healthy,
     url: URL_,

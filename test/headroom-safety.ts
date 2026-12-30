@@ -145,10 +145,10 @@ try {
       return "VmRSS: 8388609 kB\n";
     return (nativeReadFile as any)(file, ...args);
   }) as typeof fs.promises.readFile;
-  let latches = 0;
-  breaker.onLatched(() => latches++);
+  assert.equal(breaker.state().direct, false);
   await monitor.callback();
-  assert.equal(latches, 1, "The breaker reports that the proxy is gone");
+  await delay(100);
+  assert.equal(breaker.state().direct, true, "The address agents already use keeps answering");
   fs.promises.readFile = nativeReadFile;
   assert.equal(breaker.url(), undefined);
   assert.match(breaker.state().error!, /RSS exceeded/);
@@ -156,6 +156,7 @@ try {
   await breaker.start();
   assert.equal(breaker.url(), undefined, "Resource breaker remains latched");
   breaker.stop();
+  assert.equal(breaker.state().direct, false, "Stopping releases the port");
   for (const item of queued.splice(0)) clearTimeout(item.timer);
 
   const external = (await import("../server/headroom.ts?external")).headroom;
