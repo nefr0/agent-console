@@ -139,7 +139,7 @@ async function checkPlan() {
     return Response.json({
       models: [
         {
-          slug: "visible",
+          slug: "gpt-6.3-astra",
           visibility: "list",
           display_name: "Sample",
           supported_reasoning_levels: [{ effort: "medium" }],
@@ -155,12 +155,51 @@ async function checkPlan() {
     assert.ok(readPlan("session").refresh_token === rotated);
     assert.equal(fs.statSync(path.join(directory, "session")).mode & 0o777, 0o600);
     const models = codexModels();
-    assert.equal(models["plan/visible"].label, "ChatGPT plan · Sample");
-    assert.deepEqual(models["plan/visible"].efforts, ["medium"]);
+    assert.equal(models["plan/gpt-6.3-astra"].label, "ChatGPT plan · Sample");
+    assert.deepEqual(models["plan/gpt-6.3-astra"].efforts, ["medium"]);
     assert.ok(!models["plan/hidden"]);
     assert.ok(!JSON.stringify(models).includes(replacement));
+    await checkRouting(directory);
   } finally {
     globalThis.fetch = original;
     fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+async function checkRouting(directory: string) {
+  const { Threads } = await import("../server/threads.ts");
+  const { codex } = await import("../server/providers/codex.ts");
+  const { storePlan } = await import("../server/providers/plan-account.ts");
+  const threads = new Threads(() => {});
+  const create = (model?: string) =>
+    threads.create({ provider: "codex", cwd: scratch, model, effort: "medium" });
+  try {
+    fs.writeFileSync(path.join(scratch, "auth.json"), "{}");
+    const existing = threads.create({
+      provider: "codex",
+      cwd: scratch,
+      model: "gpt-6.3-astra",
+      effort: "high",
+    });
+    assert.equal(existing.model, "gpt-6.3-astra");
+    storePlan("plan-only", true);
+    assert.deepEqual(codex.models(), ["plan/gpt-6.3-astra"]);
+    assert.equal(codex.defaultModel(), "plan/gpt-6.3-astra");
+    assert.equal(existing.model, "gpt-6.3-astra");
+    for (const input of [undefined, "default", "gpt-6.3-astra", "plan/gpt-6.3-astra"]) {
+      const created = create(input);
+      assert.equal(created.model, "plan/gpt-6.3-astra");
+      assert.equal(created.effort, "medium");
+      threads.update(created.id, { model: "gpt-6.3-astra" });
+      assert.equal(created.model, "plan/gpt-6.3-astra");
+    }
+    assert.equal(threads.fork(existing.id).model, "plan/gpt-6.3-astra");
+    assert.throws(() => create("missing"), /available ChatGPT plan/);
+    fs.rmSync(path.join(directory, "session"));
+    assert.equal(codex.status().ok, false);
+    assert.throws(() => create(), /agent-console-plan login/);
+    assert.throws(() => threads.fork(existing.id), /agent-console-plan login/);
+  } finally {
+    threads.shutdown();
   }
 }

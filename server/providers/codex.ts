@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startCodexApp } from "./codex-app.ts";
-import { codexModels } from "./codex-models.ts";
+import { codexModels, planChoices, planOnly } from "./codex-models.ts";
 import { codexWebTool } from "./codex-web.ts";
 import {
   type Agent,
@@ -253,14 +253,18 @@ export const codex: Provider = {
       ? "Uses your ChatGPT login. Plan is a read-only sandbox, Accept edits is workspace-write."
       : "Uses your ChatGPT login. This machine cannot run Codex's sandbox (no user namespaces), so only Bypass is available.";
   },
-  // "default" = whatever ~/.codex/config.toml selects
-  models: () => Object.keys(codexModels()),
+  models: () => (planOnly() ? planChoices() : Object.keys(codexModels())),
   modelDetails: codexModels,
-  defaultModel: () => "default",
-  status: () =>
-    loggedIn()
+  defaultModel: () => (planOnly() ? planChoices()[0] || "" : "default"),
+  status() {
+    if (planOnly())
+      return planChoices().length
+        ? { ok: true }
+        : { ok: false, hint: "Run agent-console-plan login." };
+    return loggedIn()
       ? { ok: true }
-      : { ok: false, hint: "Run `codex login --device-auth` in a terminal." },
+      : { ok: false, hint: "Run `codex login --device-auth` in a terminal." };
+  },
   start(t: ThreadSpec, ctx: AgentCtx): Agent {
     return startCodexApp(t, ctx, codexTranslator(ctx.event));
   },
