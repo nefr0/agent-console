@@ -4,6 +4,7 @@ import path from "node:path";
 import type { MapsService } from "./codemap/types.ts";
 import { configPatch, positiveInteger } from "./console-cli-input.ts";
 import type { Ideas } from "./ideas.ts";
+import { planOnly, planSelection } from "./providers/codex-models.ts";
 import { PROVIDERS } from "./providers/index.ts";
 import type { Run, Schedules, Task, TaskInput } from "./schedules.ts";
 import type { SessionSearch } from "./session-search.ts";
@@ -94,6 +95,8 @@ function readReport(outputs: string, run: Run): string {
 function validateAgentPatch(patch: TaskInput, task: Task): void {
   const provider = PROVIDERS.get(patch.provider ?? task.provider);
   if (!provider) throw new Error("Unknown agent.");
+  if (provider.id === "codex" && patch.model && planOnly())
+    patch.model = planSelection(patch.model);
   if (patch.model !== undefined && !provider.models().includes(patch.model))
     throw new Error("Unknown model for this agent.");
   if (patch.mode !== undefined && !provider.modes.includes(patch.mode))

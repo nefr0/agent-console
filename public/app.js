@@ -837,6 +837,9 @@ function accountProvider(id, account = "sunny") {
 }
 function catalogModel(provider, model) {
   if (provider.models.includes(model)) return model;
+  if (provider.id === "codex" && provider.defaultModel?.startsWith("plan/")) {
+    return provider.models.includes("plan/" + model) ? "plan/" + model : provider.defaultModel;
+  }
   const detail = provider.modelDetails?.[model];
   return (
     provider.models.find(
@@ -2483,12 +2486,15 @@ function renderHeadTitle(thread) {
   $("cwd").title = thread ? thread.cwd : "";
 }
 function syncHeadModelMenu(thread, provider) {
-  const catalogKey = `${thread.provider}:${thread.claudeAccount || "sunny"}`;
+  const retained =
+    provider?.id === "codex" && !provider.models.includes(thread.model) ? thread.model : "";
+  const models = retained ? [retained, ...provider.models] : provider?.models;
+  const catalogKey = `${thread.provider}:${thread.claudeAccount || "sunny"}:${retained}`;
   if (provider && menus.model.provider !== catalogKey) {
     menus.model.provider = catalogKey; // models and modes differ per agent
     menus.model.advisorShown = undefined;
     menus.model.setItems(
-      withAdvisors(modelItems(provider.models, provider), provider, thread.advisor || "default"),
+      withAdvisors(modelItems(models, provider), provider, thread.advisor || "default"),
     );
     menus.mode.setItems(modeItems(provider.modes));
   }
@@ -2496,7 +2502,7 @@ function syncHeadModelMenu(thread, provider) {
     // the check mark on the advisor rows follows the thread
     menus.model.advisorShown = thread.advisor || "default";
     menus.model.setItems(
-      withAdvisors(modelItems(provider.models, provider), provider, menus.model.advisorShown),
+      withAdvisors(modelItems(models, provider), provider, menus.model.advisorShown),
       thread.model,
     );
   }
@@ -2552,7 +2558,9 @@ function diagnosticsTitle(run, thread) {
 function renderHeadThread(thread) {
   const provider = accountProvider(thread.provider, thread.claudeAccount);
   syncHeadModelMenu(thread, provider);
-  menus.model.setValue(provider ? catalogModel(provider, thread.model) : thread.model);
+  menus.model.setValue(
+    provider && provider.id !== "codex" ? catalogModel(provider, thread.model) : thread.model,
+  );
   $("effort").hidden = !provider?.modelDetails;
   fillEffort(menus.effort, provider, thread.model, thread.effort || "default");
   menus.effort.setDisabled(thread.status === "running");

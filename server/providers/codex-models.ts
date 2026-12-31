@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { CodexRpc } from "./codex-app-rpc.ts";
 import { planPrefix } from "./codex-routing.ts";
 import { childEnv } from "./env.ts";
-import { readPlan } from "./plan-account.ts";
+import { directory, readPlan } from "./plan-account.ts";
 
 interface CachedModel {
   slug: string;
@@ -105,6 +105,24 @@ export function codexModels() {
     };
   }
   return details;
+}
+
+export function planOnly() {
+  return fs.existsSync(path.join(directory, "plan-only"));
+}
+
+export function planChoices() {
+  if (!fs.existsSync(path.join(directory, "session"))) return [];
+  return planModels().map((model) => planPrefix + model.slug);
+}
+
+export function planSelection(requested?: string) {
+  const available = planChoices();
+  if (!available.length) throw new Error("Run agent-console-plan login to connect a ChatGPT plan.");
+  if (!requested || requested === "default") return available[0];
+  const selected = requested.startsWith(planPrefix) ? requested : planPrefix + requested;
+  if (!available.includes(selected)) throw new Error("Choose an available ChatGPT plan model.");
+  return selected;
 }
 
 function planModels(): CachedModel[] {

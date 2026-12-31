@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Cron } from "croner";
 import { DATA_DIR } from "./auth.ts";
+import { planOnly, planSelection } from "./providers/codex-models.ts";
 import { PROVIDERS, startEffort } from "./providers/index.ts";
 import type { Mode, Thread, Threads } from "./threads.ts";
 
@@ -213,6 +214,10 @@ function resolveAgent(raw: TaskInput, base?: Task) {
     input.provider ?? base?.provider ?? (PROVIDERS.get("pi")?.status().ok ? "pi" : "claude");
   const prov = PROVIDERS.get(providerId);
   if (!prov) throw new Error("Unknown agent.");
+  if (providerId === "codex" && planOnly())
+    input.model = planSelection(
+      input.model || (base?.provider === providerId ? base.model : undefined),
+    );
   if (input.model && !prov.models().includes(input.model))
     throw new Error(`Unknown model "${input.model}" for ${prov.label}.`);
   const model = input.model

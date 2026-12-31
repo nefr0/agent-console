@@ -138,6 +138,12 @@ async function logout() {
 
 async function main() {
   switch (process.argv[2]) {
+    case "only":
+      storePlan("plan-only", true);
+      return;
+    case "optional":
+      fs.rmSync(path.join(directory, "plan-only"), { force: true });
+      return;
     case "login":
       return login();
     case "logout":
@@ -149,7 +155,7 @@ async function main() {
       process.stdout.write(await accessToken());
       return;
     default:
-      console.error("Usage: agent-console-plan login|refresh|logout");
+      console.error("Usage: agent-console-plan login|refresh|logout|only|optional");
       process.exitCode = 1;
   }
 }

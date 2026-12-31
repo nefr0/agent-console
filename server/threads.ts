@@ -48,6 +48,8 @@ import {
   normalizeClaudeAccount,
   requireClaudeAccount,
 } from "./providers/claude-accounts.ts";
+import { planOnly, planSelection } from "./providers/codex-models.ts";
+import { planPrefix } from "./providers/codex-routing.ts";
 import { CodexTelemetry } from "./providers/codex-telemetry.ts";
 import {
   type Agent,
@@ -1418,11 +1420,16 @@ export class Threads {
     const account = prov.id === "claude" ? requireClaudeAccount(opts.claudeAccount) : undefined;
     const mode = opts.mode && prov.modes.includes(opts.mode) ? opts.mode : prov.defaultMode;
     const model =
-      opts.issueRun && prov.id === "pi"
-        ? selectAutomationPiModel(prov.models(), opts.model === "default" ? undefined : opts.model)
-        : opts.model && prov.models(account).includes(opts.model)
-          ? opts.model
-          : prov.defaultModel();
+      prov.id === "codex" && planOnly()
+        ? planSelection(opts.model)
+        : opts.issueRun && prov.id === "pi"
+          ? selectAutomationPiModel(
+              prov.models(),
+              opts.model === "default" ? undefined : opts.model,
+            )
+          : opts.model && prov.models(account).includes(opts.model)
+            ? opts.model
+            : prov.defaultModel();
     if (!model) throw new Error(`${prov.label} has no models available.`);
     if (opts.issueRun)
       assertAutomationSandbox({
@@ -1574,6 +1581,8 @@ export class Threads {
     const prov = PROVIDERS.get(thread.provider);
     const { accountChanged, selectedAccount } = accountSelection(thread, patch.claudeAccount);
     const account = selectedAccount ?? thread.claudeAccount;
+    if (thread.provider === "codex" && patch.model && planOnly())
+      patch.model = planSelection(patch.model);
     sanitizePatch(prov, patch, account);
     const model = patch.model || thread.model;
     validateAccountModel(prov, model, thread.claudeAccount, account);
@@ -1725,7 +1734,9 @@ export class Threads {
   private applyForkPick(child: Thread, src: Thread, prov: Provider | undefined, pick: ForkPick) {
     if (child.provider === "claude" && pick.claudeAccount !== undefined)
       child.claudeAccount = requireClaudeAccount(pick.claudeAccount);
-    if (pick.model && prov?.models(child.claudeAccount).includes(pick.model))
+    if (child.provider === "codex" && planOnly())
+      child.model = planSelection(pick.model || child.model);
+    else if (pick.model && prov?.models(child.claudeAccount).includes(pick.model))
       child.model = pick.model;
     validateAccountModel(prov, child.model, src.claudeAccount, child.claudeAccount);
     if (pick.effort)
@@ -1960,7 +1971,10 @@ export class Threads {
     const prov = PROVIDERS.get(thread.provider);
     if (!prov) throw new Error(`Unknown provider "${thread.provider}".`);
     if (thread.issueRun) prepareIssueRun(thread, prov);
-    const proxyUrl = headroomProxyUrl(thread.provider);
+    const proxyUrl =
+      thread.provider === "codex" && thread.model.startsWith(planPrefix)
+        ? undefined
+        : headroomProxyUrl(thread.provider);
     const live: Live = {
       agent: undefined as unknown as Agent,
       aborted: false,
@@ -2846,6 +2860,7 @@ export class Threads {
 
   private applyCommandSetting(thread: Thread, name: string, args: string) {
     if (name === "model" && args) {
+      if (thread.provider === "codex" && planOnly()) args = planSelection(args);
       if (!PROVIDERS.get(thread.provider)?.models(thread.claudeAccount).includes(args))
         throw new Error("Unknown model. Choose one from the model menu.");
       this.update(thread.id, { model: args });

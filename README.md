@@ -126,6 +126,8 @@ process environment values take precedence.
 
 **Optional ChatGPT plan models.** Run `agent-console-plan login` on the Console host. Open `http://127.0.0.1:18476/` in your browser and approve ChatGPT plan access. For a remote host, forward that loopback port over SSH first. Reload Console, choose Codex, then select a **ChatGPT plan ·** model. These entries use your plan allowance through the [Responses API](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server) and request detailed summaries. A model can omit summaries. Ordinary Codex choices keep their existing routing. The plan route bypasses Headroom and uses OpenAI directly.
 
+Run `agent-console-plan only` to require the API route for new Codex threads and forks on this installation. Reload Console to refresh the picker. The first listed plan model becomes the default. Saved native model names select their matching plan model. Unavailable models or missing plan access block creation. Existing threads keep their route until you select another model. The setting survives logout. Run `agent-console-plan optional` to restore both choices.
+
 The helper requires Linux `flock` and keeps one registration per Console data directory. Treat `chatgpt-plan/` as private. Run `agent-console-plan refresh` to reload the model catalog or `agent-console-plan logout` to revoke the renewable session and remove local credentials. Stop active plan threads first because Codex can cache access briefly.
 
 Credentials for non-Claude agents: `~/.config/agent-console/env`, then `~/openrouter/.env`. Override with `AGENT_CONSOLE_ENV_FILES` (colon-separated). `OPEN_ROUTER_TOKEN` is an alias for `OPENROUTER_API_KEY`.
